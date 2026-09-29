@@ -1,0 +1,8 @@
+# Keeps local Edge Function workers alive long enough to finish waitUntil() tasks.
+[edge_runtime]
+policy = "per_worker"
+
+# Fonnte is an external webhook and does not send a Supabase user JWT.
+# Authentication is performed inside index.ts using FONNTE_WEBHOOK_SECRET.
+[functions.whatsapp-webhook]
+verify_jwt = false

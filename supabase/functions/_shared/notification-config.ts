@@ -1,0 +1,9 @@
+function env(name: string, fallback = ''): string {
+  return Deno.env.get(name)?.trim() || fallback
+}
+
+export const NOTIFY = {
+  cronSecret: () => env('ALERT_CRON_SECRET'),
+  fonnteToken: () => env('FONNTE_TOKEN'),
+  fonnteSendUrl: () => env('FONNTE_SEND_URL', 'https://api.fonnte.com/send'),
+}
