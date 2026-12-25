@@ -1,6 +1,7 @@
 import { BudgetsClient } from '@/components/budgets-client'
 import { getCurrentAccount } from '@/lib/account'
 import { loadCurrency, loadTransactions } from '@/lib/finance-data'
+import { withRepeats } from '@/lib/budget'
 import { addMonths, isMonth, monthEnd, monthStart, todayIn } from '@/lib/period'
 
 const HISTORY = 6
@@ -10,6 +11,7 @@ type BudgetRow = {
   subcategory_name: string | null
   period_start: string
   budget_amount: number
+  repeat_monthly: boolean
 }
 
 export default async function BudgetsPage({ searchParams }: { searchParams: Promise<{ month?: string; currency?: string }> }) {
@@ -24,7 +26,7 @@ export default async function BudgetsPage({ searchParams }: { searchParams: Prom
   const [budgets, transactions] = await Promise.all([
     session.supabase
       .from('v_budget_progress')
-      .select('category_name,subcategory_name,period_start,budget_amount')
+      .select('category_name,subcategory_name,period_start,budget_amount,repeat_monthly')
       .eq('currency_code', currency)
       .gte('period_start', monthStart(first))
       .lte('period_start', monthStart(month)),
@@ -40,12 +42,13 @@ export default async function BudgetsPage({ searchParams }: { searchParams: Prom
       today={today}
       currency={currency}
       currencies={currencies}
-      budgets={((budgets.data || []) as BudgetRow[]).map((row) => ({
+      budgets={withRepeats(((budgets.data || []) as BudgetRow[]).map((row) => ({
         month: row.period_start.slice(0, 7),
         category: row.category_name,
         subcategory: row.subcategory_name,
         amount: Number(row.budget_amount || 0),
-      }))}
+        repeat: row.repeat_monthly,
+      })), month, today)}
       rows={transactions.map((row) => ({
         category: row.category_name,
         subcategory: row.subcategory_name,

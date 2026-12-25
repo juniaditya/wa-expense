@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { budgetScope, budgetStatus, forecast, inScope, perDay, spentFor, suggestions } from '../lib/budget.ts'
+import { budgetScope, budgetStatus, forecast, inScope, perDay, spentFor, suggestions, withRepeats } from '../lib/budget.ts'
 
 const b = (category: string | null, amount: number, subcategory: string | null = null) => ({ category, subcategory, amount })
 const t = (category: string | null, amount: number, date = '2026-12-05', subcategory: string | null = null) => ({ category, subcategory, amount, date })
@@ -59,4 +59,13 @@ test('perkiraan mulai tanggal 5', () => {
 test('saran: rata-rata 3 bulan sebelumnya, tanpa yang sudah punya budget', () => {
   const rows = [t('Hadiah', 300, '2026-11-02'), t('Hadiah', 300, '2026-09-02'), t('Hadiah', 999, '2026-12-02'), t('Makan', 900, '2026-10-01'), t(null, 5000, '2026-10-01'), t('Tua', 9999, '2026-08-31')]
   assert.deepEqual(suggestions(rows, [b('Makan', 1)], '2026-12'), [{ category: 'Hadiah', average: 200 }])
+})
+
+test('budget berulang muncul di bulan berikutnya tanpa menimpa yang sudah diatur', () => {
+  const item = (category: string | null, month: string, repeat: boolean) => ({ category, subcategory: null, amount: 1, month, repeat })
+  const rows = [item('A', '2026-12', true), item('B', '2026-12', false), item('C', '2026-12', true), item('C', '2027-01', false), item('D', '2026-11', true), item('D', '2026-12', false)]
+  const added = (month: string) => withRepeats(rows, month, '2026-12-25').filter((row) => row.planned).map((row) => row.category)
+  assert.deepEqual(added('2027-01'), ['A'])
+  assert.deepEqual(added('2026-12'), [])
+  assert.deepEqual(added('2026-11'), [])
 })

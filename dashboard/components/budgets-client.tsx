@@ -2,11 +2,11 @@
 
 import { useMemo, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Check, ChevronLeft, ChevronRight, Gauge, Pencil, Plus, TrendingUp, TriangleAlert, Wallet, type LucideIcon } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Gauge, Pencil, Plus, RefreshCw, TrendingUp, TriangleAlert, Wallet, type LucideIcon } from 'lucide-react'
 import { BudgetSheet, type BudgetTarget } from '@/components/finance/budget-sheet'
 import { CategoryIcon, MAIN_CATEGORIES, shortCategory } from '@/components/finance/category'
 import { Sheet } from '@/components/finance/sheet'
-import { budgetScope, budgetStatus, forecast, inScope, perDay, spentFor, suggestions, type Budget, type BudgetStatus, type Spend } from '@/lib/budget'
+import { budgetScope, budgetStatus, forecast, inScope, perDay, spentFor, suggestions, type BudgetStatus, type MonthBudget, type Spend } from '@/lib/budget'
 import { formatMoney } from '@/lib/format'
 import { compactMoney } from '@/lib/money'
 import { addMonths, monthDays, monthLabel, MONTHS } from '@/lib/period'
@@ -66,7 +66,7 @@ export function BudgetsClient({ month, latest, today, currency, currencies, budg
   today: string
   currency: string
   currencies: string[]
-  budgets: (Budget & { month: string })[]
+  budgets: MonthBudget[]
   rows: Spend[]
 }) {
   const router = useRouter()
@@ -121,7 +121,7 @@ export function BudgetsClient({ month, latest, today, currency, currencies, budg
     startTransition(() => router.push(`/dashboard/budgets?${search}`, { scroll: false }))
   }
 
-  const editTotal = () => setEditing({ category: null, subcategory: null, amount: totalBudget?.amount ?? null })
+  const editTotal = () => setEditing(totalBudget ?? { category: null, subcategory: null, amount: null })
 
   return (
     <div className="fx">
@@ -154,7 +154,7 @@ export function BudgetsClient({ month, latest, today, currency, currencies, budg
                   <path d="M15 115A100 100 0 0 1 215 115" className="track" />
                   {spent > 0 ? <path d="M15 115A100 100 0 0 1 215 115" className={`fill ${left < 0 ? 'over' : 'ok'}`} strokeDasharray={`${(Math.min(1, spent / limit) * ARC).toFixed(2)} ${ARC.toFixed(2)}`} /> : null}
                 </svg>
-                <div><small>{left < 0 ? 'Lewat' : 'Sisa'}</small><strong>{formatMoney(Math.abs(left), currency)}</strong><small>dari {compactMoney(limit, currency)}</small></div>
+                <div><small>{left < 0 ? 'Lewat' : 'Sisa'}</small><strong>{formatMoney(Math.abs(left), currency)}</strong><small>dari {compactMoney(limit, currency)}{totalBudget?.repeat ? <RefreshCw size={13} role="img" aria-label=", diulang tiap bulan" /> : null}</small></div>
               </div>
               {daily !== null ? (
                 <p className={`fx-daily ${left < 0 ? 'over' : ''}`}>
@@ -184,11 +184,11 @@ export function BudgetsClient({ month, latest, today, currency, currencies, budg
                 key={`${item.category}:${item.subcategory}`}
                 disabled={!editable}
                 title={`${item.category}${item.subcategory ? ` › ${item.subcategory}` : ''}: ${formatMoney(item.used, currency)} dari ${formatMoney(item.amount, currency)}`}
-                aria-label={`${name}, ${rest < 0 ? 'lewat' : 'sisa'} ${formatMoney(Math.abs(rest), currency)} dari ${formatMoney(item.amount, currency)}, ${label}`}
+                aria-label={`${name}, ${rest < 0 ? 'lewat' : 'sisa'} ${formatMoney(Math.abs(rest), currency)} dari ${formatMoney(item.amount, currency)}, ${label}${item.repeat ? ', diulang tiap bulan' : ''}`}
                 onClick={() => setEditing(item)}
               >
                 <Ring share={item.share} elapsed={elapsed} status={item.status} name={item.category!} />
-                <span>{name}</span>
+                <span>{name}{item.repeat ? <RefreshCw size={13} aria-hidden="true" /> : null}</span>
                 <strong>{compactMoney(rest, currency)}</strong>
                 <small>dari {compactMoney(item.amount, currency)}</small>
                 <em className={item.status}><Icon size={14} aria-hidden="true" />{label}</em>

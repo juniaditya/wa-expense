@@ -69,7 +69,7 @@ function resolveMonth(message: string, timeZone: string): MonthRange {
 function tokenize(value: string) {
   return normalizeRuleText(value)
     .split(/\s+/)
-    .filter((x) => x.length >= 4 && !['budget', 'bulan', 'tahun', 'untuk', 'semua', 'pengeluaran'].includes(x))
+    .filter((x) => x.length >= 4 && !['budget', 'bulan', 'tahun', 'untuk', 'semua', 'pengeluaran', 'tiap', 'setiap', 'ulangi', 'diulang', 'bulanan'].includes(x))
 }
 
 function categoryScore(messageTokens: string[], category: CategoryRecord) {
@@ -86,6 +86,13 @@ function categoryScore(messageTokens: string[], category: CategoryRecord) {
 
 function isTotalBudgetRequest(text: string) {
   return /\b(?:semua|keseluruhan|total)\s+(?:pengeluaran|budget|anggaran)\b|\b(?:budget|anggaran)\s+(?:semua|keseluruhan|total)\b/.test(text)
+}
+
+/** true = minta diulang, false = minta berhenti, null = tidak disebut. */
+function repeatRequest(text: string): boolean | null {
+  const repeat = '(?:ulangi|diulang|(?:tiap|setiap|per) bulan|bulanan)'
+  if (new RegExp(`\\b(?:jangan|tidak|nggak|gak|ga|stop|berhenti|hentikan|tanpa)\\b.*\\b${repeat}\\b`).test(text)) return false
+  return new RegExp(`\\b${repeat}\\b`).test(text) ? true : null
 }
 
 function findBudgetCategory(message: string, categories: CategoryRecord[]): BudgetMatch {
@@ -262,6 +269,35 @@ async function confirmPendingBudgetDelete(
   return `🗑️ *Budget dihapus*\n\n${(data.pending_data as any)?.label || 'Budget'}`
 }
 
+// deno-lint-ignore no-explicit-any
+function whereScope(query: any, match: BudgetMatch) {
+  if (match.subcategory) return query.eq('subcategory_id', match.subcategory.id)
+  if (match.category) return query.eq('category_id', match.category.id).is('subcategory_id', null)
+  return query.is('category_id', null).is('subcategory_id', null)
+}
+
+/** Budget baru mengikuti budget terakhir di kategori yang sama. */
+async function previousRepeats(
+  supabase: AdminClient,
+  account: AccountContext,
+  match: BudgetMatch,
+  range: MonthRange,
+  currency: CurrencyCode,
+): Promise<boolean> {
+  const { data, error } = await whereScope(supabase
+    .from('budgets')
+    .select('repeat_monthly')
+    .eq('account_id', account.account.id)
+    .eq('currency_code', currency)
+    .eq('period_type', 'monthly')
+    .lt('period_start', range.start), match)
+    .order('period_start', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (error) throw error
+  return data?.repeat_monthly === true
+}
+
 async function findMonthlyBudgetId(
   supabase: AdminClient,
   account: AccountContext,
@@ -269,20 +305,16 @@ async function findMonthlyBudgetId(
   range: MonthRange,
   currency: CurrencyCode,
 ): Promise<string | null> {
-  let query = supabase
+  const { data, error } = await whereScope(supabase
     .from('budgets')
     .select('id')
     .eq('account_id', account.account.id)
     .eq('currency_code', currency)
     .eq('period_type', 'monthly')
     .eq('period_start', range.start)
-    .eq('period_end', range.end)
-
-  if (match.subcategory) query = query.eq('subcategory_id', match.subcategory.id)
-  else if (match.category) query = query.eq('category_id', match.category.id).is('subcategory_id', null)
-  else query = query.is('category_id', null).is('subcategory_id', null)
-
-  const { data, error } = await query.limit(1).maybeSingle()
+    .eq('period_end', range.end), match)
+    .limit(1)
+    .maybeSingle()
   if (error) throw error
   return data?.id || null
 }
@@ -290,14 +322,14 @@ async function findMonthlyBudgetId(
 async function saveMonthlyBudget(
   supabase: AdminClient,
   account: AccountContext,
-  args: { match: BudgetMatch; range: MonthRange; currency: CurrencyCode; amount: number },
+  args: { match: BudgetMatch; range: MonthRange; currency: CurrencyCode; amount: number; repeat: boolean | null },
 ): Promise<'created' | 'updated'> {
-  const { match, range, currency, amount } = args
+  const { match, range, currency, amount, repeat } = args
   const id = await findMonthlyBudgetId(supabase, account, match, range, currency)
   if (id) {
     const { error } = await supabase
       .from('budgets')
-      .update({ amount })
+      .update(repeat === null ? { amount } : { amount, repeat_monthly: repeat })
       .eq('account_id', account.account.id)
       .eq('id', id)
     if (error) throw error
@@ -313,13 +345,15 @@ async function saveMonthlyBudget(
     period_start: range.start,
     period_end: range.end,
     amount,
+    repeat_monthly: repeat ?? await previousRepeats(supabase, account, match, range, currency),
   })
   if (error) throw error
   return 'created'
 }
 
-function budgetSavedReply(result: 'created' | 'updated', match: BudgetMatch, range: MonthRange, currency: CurrencyCode, amount: number) {
-  return `✅ *Budget ${result === 'updated' ? 'diperbarui' : 'dibuat'}*\n\n*${budgetScopeLabel(match)}*\n${range.label}\n\n*${formatMoney(amount, currency)}*`
+function budgetSavedReply(result: 'created' | 'updated', match: BudgetMatch, range: MonthRange, currency: CurrencyCode, amount: number, repeat: boolean | null) {
+  const note = repeat === null ? '' : repeat ? '\n🔁 Diulang tiap bulan' : '\nTidak diulang bulan depan'
+  return `✅ *Budget ${result === 'updated' ? 'diperbarui' : 'dibuat'}*\n\n*${budgetScopeLabel(match)}*\n${range.label}\n\n*${formatMoney(amount, currency)}*${note}`
 }
 
 const MAX_BUDGET_AMOUNT = 1_000_000_000_000
@@ -350,9 +384,10 @@ export async function setBudgetFromDashboard(supabase: AdminClient, account: Acc
   if (typeof amount !== 'number' || !Number.isInteger(amount) || amount <= 0 || amount > MAX_BUDGET_AMOUNT) {
     throw new Error('Nominal budget tidak valid.')
   }
+  const repeat = typeof input.repeat === 'boolean' ? input.repeat : null
   const { match, range, currency } = await resolveDashboardBudget(supabase, account, input)
-  const result = await saveMonthlyBudget(supabase, account, { match, range, currency, amount })
-  return budgetSavedReply(result, match, range, currency, amount)
+  const result = await saveMonthlyBudget(supabase, account, { match, range, currency, amount, repeat })
+  return budgetSavedReply(result, match, range, currency, amount, repeat)
 }
 
 export async function deleteBudgetFromDashboard(supabase: AdminClient, account: AccountContext, input: Record<string, unknown>): Promise<string> {
@@ -382,7 +417,8 @@ export async function handleBudgetCommand(
   const currency = explicitCurrency(message) || parsedAmount?.currencyCode || account.activeCurrency
 
   const isDelete = /\b(?:hapus|batalkan)\b.*\b(?:budget|anggaran)\b|\b(?:budget|anggaran)\b.*\b(?:hapus|batalkan)\b/.test(text)
-  const isCreate = /\b(?:buat|bikin|set|atur|pasang|tambah|ubah|ganti)\b.*\b(?:budget|anggaran)\b|\b(?:budget|anggaran)\b.*\b(?:buat|bikin|set|atur|pasang|tambah|ubah|ganti)\b/.test(text)
+  const repeat = repeatRequest(text)
+  const isCreate = (repeat !== null && Boolean(parsedAmount)) || /\b(?:buat|bikin|set|atur|pasang|tambah|ubah|ganti)\b.*\b(?:budget|anggaran)\b|\b(?:budget|anggaran)\b.*\b(?:buat|bikin|set|atur|pasang|tambah|ubah|ganti)\b/.test(text)
 
   if (isDelete) {
     const explicitWholeBudget = /\b(?:semua|keseluruhan|total)\b/.test(text)
@@ -395,6 +431,17 @@ export async function handleBudgetCommand(
     return `⚠️ *Hapus budget?*\n\n${budgetScopeLabel(match)} · ${range.label}\n${rows.length} budget\n\nKetik *KONFIRMASI HAPUS BUDGET*\nBerlaku 10 menit.`
   }
 
+  if (repeat !== null && !parsedAmount) {
+    if (!match.category && !isTotalBudgetRequest(text)) {
+      return '❓ *Budget mana?*\n\nContoh:\n*ulangi budget makan tiap bulan*\n*stop ulangi budget makan*'
+    }
+    const id = await findMonthlyBudgetId(supabase, account, match, range, currency)
+    if (!id) return `💰 *Belum ada budget*\n\n${budgetScopeLabel(match)} · ${range.label}\n\nContoh:\n*buat budget makan 1jt tiap bulan*`
+    const { error } = await supabase.from('budgets').update({ repeat_monthly: repeat }).eq('account_id', account.account.id).eq('id', id)
+    if (error) throw error
+    return `${repeat ? '🔁 *Budget diulang tiap bulan*' : '⏹️ *Budget tidak diulang lagi*'}\n\n${budgetScopeLabel(match)}`
+  }
+
   if (isCreate) {
     if (!parsedAmount || parsedAmount.amount <= 0) {
       return '⚠️ *Nominal budget belum terbaca*\n\nContoh:\n*buat budget makan 1jt bulan ini*'
@@ -405,8 +452,8 @@ export async function handleBudgetCommand(
       return `❓ *Budget untuk kategori apa?*\n\nKategorinya belum saya kenali, jadi belum ada yang disimpan.\n\nContoh:\n*buat budget makan ${amount}*\n\nUntuk semua pengeluaran:\n*buat budget total ${amount}*`
     }
 
-    const result = await saveMonthlyBudget(supabase, account, { match, range, currency, amount: parsedAmount.amount })
-    return budgetSavedReply(result, match, range, currency, parsedAmount.amount)
+    const result = await saveMonthlyBudget(supabase, account, { match, range, currency, amount: parsedAmount.amount, repeat })
+    return budgetSavedReply(result, match, range, currency, parsedAmount.amount, repeat)
   }
 
   const rows = await loadBudgets(supabase, account, range, explicitCurrency(message), match)

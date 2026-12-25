@@ -1,4 +1,6 @@
 export type Budget = { category: string | null; subcategory: string | null; amount: number }
+/** planned = belum tersimpan, akan dibuat otomatis dari budget yang diulang. */
+export type MonthBudget = Budget & { month: string; repeat: boolean; planned?: boolean }
 export type Spend = { category: string | null; subcategory: string | null; amount: number; date: string }
 export type BudgetStatus = 'over' | 'fast' | 'near' | 'ok'
 export type Scope = { limit: number | null; all: boolean; parts: Budget[] }
@@ -57,4 +59,17 @@ export function suggestions(rows: Spend[], budgets: Budget[], month: string) {
     totals.set(row.category, (totals.get(row.category) || 0) + row.amount)
   }
   return [...totals].map(([category, sum]) => ({ category, average: sum / 3 })).sort((a, b) => b.average - a.average)
+}
+
+/** Menambahkan budget berulang yang belum dibuat untuk bulan ini atau bulan depan. */
+export function withRepeats(budgets: MonthBudget[], month: string, today: string): MonthBudget[] {
+  if (month < today.slice(0, 7)) return budgets
+  const latest = new Map<string, MonthBudget>()
+  for (const item of budgets) {
+    const key = JSON.stringify([item.category, item.subcategory])
+    const known = latest.get(key)
+    if (!known || item.month > known.month) latest.set(key, item)
+  }
+  const planned = [...latest.values()].filter((item) => item.repeat && item.month < month)
+  return [...budgets, ...planned.map((item) => ({ ...item, month, planned: true }))]
 }
