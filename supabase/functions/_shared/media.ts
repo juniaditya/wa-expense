@@ -2,6 +2,126 @@ import type { AdminClient } from './supabase.ts'
 import type { CurrencyCode } from './types.ts'
 import { APP } from './config.ts'
 
+// WA Expense v1.14: WhatsApp media intelligence
+export type DownloadedRemoteMedia = {
+  blob: Blob
+  contentType: string
+  size: number
+  finalUrl: string
+}
+
+function assertSafeRemoteMediaUrl(raw: string): URL {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new Error('URL lampiran tidak valid.')
+  }
+
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('Protokol lampiran tidak didukung.')
+  }
+
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^(?:fc|fd|fe8|fe9|fea|feb)[0-9a-f:]*$/i.test(host)
+  ) {
+    throw new Error('Host lampiran tidak diizinkan.')
+  }
+
+  return url
+}
+
+async function fetchRemoteMediaResponse(rawUrl: string, timeoutMs: number): Promise<Response> {
+  let current = assertSafeRemoteMediaUrl(rawUrl)
+
+  for (let redirectCount = 0; redirectCount <= 3; redirectCount++) {
+    const response = await fetch(current, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        Accept: 'image/*,audio/*,application/octet-stream;q=0.8,*/*;q=0.5',
+        'User-Agent': 'WA-Expense-Media/1.14',
+      },
+    })
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location')
+      if (!location) throw new Error('Redirect lampiran tidak valid.')
+      current = assertSafeRemoteMediaUrl(new URL(location, current).toString())
+      continue
+    }
+
+    return response
+  }
+
+  throw new Error('Terlalu banyak redirect saat mengambil lampiran.')
+}
+
+export async function downloadRemoteMedia(args: {
+  url: string
+  maxBytes?: number
+  timeoutMs?: number
+}): Promise<DownloadedRemoteMedia> {
+  const maxBytes = Math.max(1, args.maxBytes ?? 10 * 1024 * 1024)
+  const response = await fetchRemoteMediaResponse(args.url, args.timeoutMs ?? 20_000)
+
+  if (!response.ok) {
+    throw new Error(`Lampiran tidak dapat diunduh (HTTP ${response.status}).`)
+  }
+
+  const declared = Number(response.headers.get('content-length') || 0)
+  if (declared > maxBytes) throw new Error('Lampiran terlalu besar untuk diproses.')
+
+  const contentType = (response.headers.get('content-type') || 'application/octet-stream')
+    .split(';')[0]
+    .trim()
+    .toLowerCase()
+
+  if (/^(?:text\/html|application\/json)$/.test(contentType)) {
+    throw new Error('URL lampiran tidak mengarah ke file media.')
+  }
+
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('Isi lampiran tidak tersedia.')
+
+  const chunks: Uint8Array[] = []
+  let size = 0
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    if (!value) continue
+    size += value.byteLength
+    if (size > maxBytes) {
+      try {
+        await reader.cancel()
+      } catch (_) {
+        // Best effort.
+      }
+      throw new Error('Lampiran terlalu besar untuk diproses.')
+    }
+    chunks.push(value)
+  }
+
+  if (!size) throw new Error('Lampiran kosong.')
+
+  return {
+    blob: new Blob(chunks, { type: contentType }),
+    contentType,
+    size,
+    finalUrl: response.url || args.url,
+  }
+}
+
 async function logUsage(
   supabase: AdminClient,
   args: {
@@ -99,15 +219,19 @@ export async function readReceiptImage(
     signedUrl: string
     activeCurrency: CurrencyCode
     today: string
+    contextText?: string | null
   },
 ): Promise<{ engineText: string; extracted: Record<string, unknown> }> {
   const started = Date.now()
   const model = APP.visionModel()
   try {
+    const context = String(args.contextText || '').trim().slice(0, 500)
     const prompt = `Baca gambar ini sebagai struk/bukti pembayaran untuk pencatatan pengeluaran pribadi.
 Balas HANYA JSON valid tanpa markdown.
-Jika bukan struk/bukti transaksi atau nominal total tidak dapat dipercaya, set is_receipt=false.
-Jangan menjumlahkan item sendiri jika struk sudah mempunyai total akhir.
+Jika bukan struk/bukti transaksi, gambar terlalu kabur, atau nominal total tidak dapat dipercaya, set is_receipt=false.
+Gunakan TOTAL AKHIR yang benar-benar dibayar. Jika terlihat nominal/tagihan, biaya admin, dan total akhir, pilih total akhir.
+Jangan menjumlahkan item sendiri jika bukti sudah mempunyai total akhir.
+Caption/konteks user hanya petunjuk dan tidak boleh mengalahkan bukti visual: ${context || '(tidak ada)'}
 Default currency user: ${args.activeCurrency}. Hari ini: ${args.today}.
 Format:
 {"is_receipt":true,"merchant":"Indomaret","total":85000,"currency":"IDR","payment_method":"QRIS","occurred_on":"2026-09-29","summary":"Belanja kebutuhan harian","confidence":0.95}`
@@ -144,6 +268,11 @@ Format:
 
     if (!extracted?.is_receipt) {
       throw new Error('Foto belum terbaca sebagai struk atau bukti pengeluaran.')
+    }
+
+    const confidence = Number(extracted?.confidence ?? 0)
+    if (!Number.isFinite(confidence) || confidence < 0.65) {
+      throw new Error('Foto belum cukup jelas untuk dicatat dengan aman.')
     }
 
     const total = Math.round(Number(extracted?.total || 0))

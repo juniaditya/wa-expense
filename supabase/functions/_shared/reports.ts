@@ -1,7 +1,7 @@
 import type { AdminClient } from './supabase.ts'
 import type { AccountContext, CategoryRecord, CurrencyCode } from './types.ts'
 import { hasAmountLikeToken } from './amount.ts'
-import { dateRange } from './date.ts'
+import { dateRange, resolveNamedMonthRange } from './date.ts'
 import { normalizeRuleText } from './normalize.ts'
 import { categoryMaps, loadAvailableCategories } from './categories.ts'
 import { knownPaymentFromText } from './payment.ts'
@@ -15,6 +15,9 @@ type ReportSort = NonNullable<AiReportIntent['sort']>
 type ReportIntent = {
   metric: ReportMetric
   period: ReportPeriod
+  range_start: string | null
+  range_end: string | null
+  range_label: string | null
   currency: CurrencyCode | null
   category_slug: string | null
   subcategory_slug: string | null
@@ -57,7 +60,7 @@ export function looksLikeReport(message: string): boolean {
 }
 
 function detectExplicitPeriod(text: string): ReportPeriod | null {
-  if (/bulan lalu/.test(text)) return 'last_month'
+  if (/bulan lalu|bulan kemarin|bulan sebelumnya|bulan sebelum ini/.test(text)) return 'last_month'
   if (/tahun ini|tahunan|tahun/.test(text)) return 'year'
   if (/minggu ini|7 hari|mingguan/.test(text)) return 'week'
   if (/kemarin/.test(text)) return 'yesterday'
@@ -132,11 +135,17 @@ function detectMerchant(text: string): string | null {
   return match?.[1]?.trim() || null
 }
 
-function explicitIntent(message: string, categories: CategoryRecord[]): Partial<ReportIntent> {
+function explicitIntent(
+  message: string,
+  categories: CategoryRecord[],
+  timeZone: string,
+): Partial<ReportIntent> {
   const text = normalizeRuleText(message)
   const cats = detectCategoryFilters(text, categories)
   const payment = knownPaymentFromText(message)
   const clearFilters = /^(?:semua|hapus filter|reset filter|tanpa filter)$/.test(text)
+  const explicitPeriod = detectExplicitPeriod(text)
+  const namedMonth = resolveNamedMonthRange(message, timeZone)
 
   return {
     ...(clearFilters
@@ -149,7 +158,21 @@ function explicitIntent(message: string, categories: CategoryRecord[]): Partial<
         }
       : {}),
     ...(detectExplicitMetric(text) ? { metric: detectExplicitMetric(text)! } : {}),
-    ...(detectExplicitPeriod(text) ? { period: detectExplicitPeriod(text)! } : {}),
+    ...(namedMonth
+      ? {
+          period: 'month' as ReportPeriod,
+          range_start: namedMonth.start,
+          range_end: namedMonth.end,
+          range_label: namedMonth.label,
+        }
+      : explicitPeriod
+        ? {
+            period: explicitPeriod,
+            range_start: null,
+            range_end: null,
+            range_label: null,
+          }
+        : {}),
     ...(detectCurrency(text) ? { currency: detectCurrency(text)! } : {}),
     ...(cats.categorySlug ? { category_slug: cats.categorySlug } : {}),
     ...(cats.subcategorySlug ? { subcategory_slug: cats.subcategorySlug } : {}),
@@ -203,6 +226,9 @@ function normalizeIntent(value: Partial<ReportIntent>, fallback?: ReportContext 
   return {
     metric: (merged.metric || 'total') as ReportMetric,
     period: (merged.period || 'month') as ReportPeriod,
+    range_start: typeof merged.range_start === 'string' ? merged.range_start : null,
+    range_end: typeof merged.range_end === 'string' ? merged.range_end : null,
+    range_label: typeof merged.range_label === 'string' ? merged.range_label : null,
     currency: (merged.currency ?? null) as CurrencyCode | null,
     category_slug: merged.category_slug ?? null,
     subcategory_slug: merged.subcategory_slug ?? null,
@@ -328,7 +354,11 @@ export async function generateReport(
 ): Promise<string> {
   const categories = await loadAvailableCategories(supabase, args.account.account.id)
   const previous = await loadPreviousReportContext(supabase, args.account)
-  const explicit = explicitIntent(args.message, categories)
+  const explicit = explicitIntent(
+    args.message,
+    categories,
+    args.account.account.timezone,
+  )
   const followUp = isLikelyFollowUp(args.message, previous)
 
   let intent = normalizeIntent(explicit, followUp ? previous : null)
@@ -416,7 +446,11 @@ export async function generateReport(
     return `📊 *Perbandingan pengeluaran*\n\n${blocks.join('\n\n')}`
   }
 
-  const range = dateRange(intent.period, args.account.account.timezone)
+  // WA Expense v1.15: month-aware reports + optimized menu
+  const range =
+    intent.range_start && intent.range_end
+      ? { start: intent.range_start, end: intent.range_end }
+      : dateRange(intent.period, args.account.account.timezone)
   let query = supabase
     .from('transactions')
     .select('id, amount, currency_code, merchant, item_description, payment_method, category_id, subcategory_id, occurred_on, created_at')
@@ -437,7 +471,7 @@ export async function generateReport(
   if (!rows.length) return '📊 *Belum ada pengeluaran*\n\nTidak ada transaksi untuk periode atau filter ini.'
 
   const scope = scopeLabel(intent, category, subcategory)
-  const label = periodTitle(intent.period, range)
+  const label = intent.range_label || periodTitle(intent.period, range)
   const titleScope = scope ? ` · ${scope}` : ''
 
   if (intent.metric === 'list') {

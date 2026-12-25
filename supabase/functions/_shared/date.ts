@@ -51,6 +51,62 @@ const MONTHS: Record<string, number> = {
   desember: 12, des: 12,
 }
 
+const MONTH_PATTERN =
+  'januari|jan|februari|feb|maret|mar|april|apr|mei|juni|jun|juli|jul|' +
+  'agustus|agu|agt|september|sept|sep|oktober|okt|november|nov|desember|des'
+
+function monthBounds(year: number, month: number) {
+  const nextYear = month === 12 ? year + 1 : year
+  const nextMonth = month === 12 ? 1 : month + 1
+  const start = `${year}-${String(month).padStart(2, '0')}-01`
+  const end = shiftYmd(`${nextYear}-${String(nextMonth).padStart(2, '0')}-01`, -1)
+  return { start, end }
+}
+
+export function resolveNamedMonthRange(
+  input: string,
+  timeZone: string,
+): { start: string; end: string; label: string; matchedText: string } | null {
+  const text = String(input || '').normalize('NFKC').toLowerCase()
+  const today = todayYmd(timeZone)
+  const [currentYear, currentMonth] = today.split('-').map(Number)
+
+  const ym = text.match(/\b(20\d{2})[-\/](0?[1-9]|1[0-2])\b/)
+  if (ym) {
+    const year = Number(ym[1])
+    const month = Number(ym[2])
+    const range = monthBounds(year, month)
+    const label = new Intl.DateTimeFormat('id-ID', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(Date.UTC(year, month - 1, 1)))
+    return { ...range, label, matchedText: ym[0] }
+  }
+
+  const monthRegex = new RegExp(`\\b(?:bulan\\s+)?(${MONTH_PATTERN})(?:\\s+(20\\d{2}))?\\b`, 'i')
+  const match = monthRegex.exec(text)
+  if (!match) return null
+
+  const before = text.slice(0, match.index).trimEnd()
+  if (/\d{1,2}$/.test(before)) return null
+
+  const month = MONTHS[match[1].toLowerCase()]
+  if (!month) return null
+
+  let year = match[2] ? Number(match[2]) : currentYear
+  if (!match[2] && month > currentMonth) year -= 1
+
+  const range = monthBounds(year, month)
+  const label = new Intl.DateTimeFormat('id-ID', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(year, month - 1, 1)))
+
+  return { ...range, label, matchedText: match[0] }
+}
+
 export function parseNaturalDate(
   input: string,
   timeZone: string,
@@ -164,7 +220,10 @@ export function parseNaturalDateSpan(
   if (/\bkemarin\b/.test(text) && /\bhari ini\b/.test(text)) {
     return { start: shiftYmd(today, -1), end: today, matchedText: 'kemarin dan hari ini' }
   }
-  if (/\bbulan lalu\b/.test(text)) return { ...dateRange('last_month', timeZone), matchedText: 'bulan lalu' }
+  if (/\b(?:bulan lalu|bulan kemarin|bulan sebelumnya|bulan sebelum ini)\b/.test(text)) {
+    const match = text.match(/\b(?:bulan lalu|bulan kemarin|bulan sebelumnya|bulan sebelum ini)\b/)!
+    return { ...dateRange('last_month', timeZone), matchedText: match[0] }
+  }
   if (/\bbulan ini\b/.test(text)) return { ...dateRange('month', timeZone), matchedText: 'bulan ini' }
   if (/\bminggu ini\b|\b7 hari(?: terakhir)?\b/.test(text)) return { ...dateRange('week', timeZone), matchedText: 'minggu ini' }
   if (/\btahun ini\b/.test(text)) return { ...dateRange('year', timeZone), matchedText: 'tahun ini' }

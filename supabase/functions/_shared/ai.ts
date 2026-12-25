@@ -370,12 +370,20 @@ Action yang diizinkan:
 - none: bukan salah satu di atas
 
 Aturan penting:
-- Kalimat pencatatan baru seperti "beli ayam 25k" adalah none, bukan edit.
-- Kata waktu seperti "kemarin" atau "hari ini" tidak otomatis berarti report jika ada verba hapus/edit.
+- Kalimat pencatatan baru seperti "beli ayam 25k" atau "bensin 50k" adalah none, bukan edit.
+- Kata waktu seperti "kemarin" atau "hari ini" tidak otomatis berarti report.
+- Bahasa santai tetap harus dipahami dari maksudnya, bukan hanya keyword.
 - "hapus catatan kemarin dan hari ini" => delete.
+- "catatan kemarin gak perlu" => delete.
+- "buang yang bensin kemarin" => delete.
 - "betulkan bensin kemarin jadi 48k" => edit.
+- "yang bensin kemarin salah" => edit.
+- "bensin tadi harusnya 48k" => edit.
 - "kemarin habis berapa" => report.
+- "catatan kemarin apa aja" => report.
+- Pesan samar seperti "catatan kemarin gimana" boleh memilih action terdekat tetapi confidence harus lebih rendah.
 - Jangan pernah mengeksekusi aksi; hanya klasifikasikan intent.
+- Gunakan confidence secara konservatif: >=0.82 hanya bila maksud benar-benar jelas.
 
 Format:
 {"action":"delete","confidence":0.98}`

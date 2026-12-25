@@ -8,7 +8,7 @@ export default async function ChatPage() {
     .from('message_logs')
     .select('id,direction,provider,message_type,body,payload,status,error_text,created_at')
     .eq('account_id', account.id)
-    .order('created_at', { ascending: true })
+    .order('created_at', { ascending: false })
     .limit(250)
 
   if (error) throw error
@@ -17,7 +17,7 @@ export default async function ChatPage() {
     <ChatClient
       username={account.username}
       authUserId={String(claims.sub)}
-      initialMessages={(rows || []) as unknown as ChatMessage[]}
+      initialMessages={(rows || []).reverse() as unknown as ChatMessage[]}
     />
   )
 }

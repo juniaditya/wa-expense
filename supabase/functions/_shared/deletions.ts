@@ -5,8 +5,10 @@ import { parseNaturalDateSpan } from './date.ts'
 import { normalizeRuleText } from './normalize.ts'
 import { APP } from './config.ts'
 import {
+  formatDeleteChoices,
   formatDeleteConfirmation,
   formatDeleteDetails,
+  formatDeleteSingleConfirmation,
   formatDeleteSuccess,
 } from './response-formatters.ts'
 
@@ -53,13 +55,14 @@ async function savePending(
   supabase: AdminClient,
   account: AccountContext,
   data: PendingDelete,
+  intent: 'delete_transactions_confirmation' | 'delete_transaction_select' = 'delete_transactions_confirmation',
 ) {
   const expiresAt = new Date(Date.now() + Math.max(APP.contextMinutes(), 15) * 60_000).toISOString()
   const { error } = await supabase.from('conversation_state').upsert(
     {
       account_id: account.account.id,
       phone_id: account.phone.id,
-      pending_intent: 'delete_transactions_confirmation',
+      pending_intent: intent,
       pending_data: data,
       context_expires_at: expiresAt,
       last_message_at: new Date().toISOString(),
@@ -81,9 +84,46 @@ function periodLabel(start: string, end: string) {
   return `dari ${start} sampai ${end}`
 }
 
+function parseChoiceIndex(message: string): number | null {
+  const text = normalizeRuleText(message)
+  const numeric = text.match(/^(?:pilih\s+|nomor\s+|no\s+|yang\s+)?(\d{1,2})(?:\b|$)/)?.[1]
+  if (numeric) return Number(numeric) - 1
+
+  const words: Record<string, number> = {
+    pertama: 0,
+    satu: 0,
+    kedua: 1,
+    dua: 1,
+    ketiga: 2,
+    tiga: 2,
+    keempat: 3,
+    empat: 3,
+    kelima: 4,
+    lima: 4,
+    keenam: 5,
+    enam: 5,
+    ketujuh: 6,
+    tujuh: 6,
+    kedelapan: 7,
+    delapan: 7,
+  }
+  const word = text.match(/\b(?:yang\s+|pilih\s+|nomor\s+)?(pertama|kedua|ketiga|keempat|kelima|keenam|ketujuh|kedelapan|satu|dua|tiga|empat|lima|enam|tujuh|delapan)\b/)?.[1]
+  return word && word in words ? words[word] : null
+}
+
+function wantsLastTransaction(message: string): boolean {
+  const text = normalizeRuleText(message)
+  return /\b(?:yang\s+)?(?:tadi|terakhir|barusan|baru saja)\b/.test(text)
+}
+
+function explicitlyAll(message: string): boolean {
+  const text = normalizeRuleText(message)
+  return /\b(?:semua|seluruh|semuanya|kosongkan)\b/.test(text) || /\b(?:hapus|bersihkan|buang)\s+semua\b/.test(text)
+}
+
 function searchTokens(message: string): string[] {
   const text = normalizeRuleText(message)
-    .replace(/\b(?:hapus|delete|buang|hilangkan|bersihkan|singkirkan|batalkan|catatan|transaksi|pengeluaran|riwayat|record|data|yang|di|pada|tanggal|hari|ini|kemarin|bulan|minggu|tahun|dan|semua|saya|aku|tolong)\b/g, ' ')
+    .replace(/\b(?:hapus|delete|buang|hilangkan|bersihkan|singkirkan|batalkan|catatan|transaksi|pengeluaran|riwayat|record|data|yang|di|pada|tanggal|hari|ini|kemarin|bulan|minggu|tahun|dan|semua|seluruh|semuanya|saya|aku|tolong|mohon|please|plis|tadi|terakhir|barusan|baru|saja|aja|dong|deh|nih|itu|tersebut|gimana|bagaimana|kenapa|apa|ga|gak|nggak|tidak|perlu)\b/g, ' ')
     .replace(/\b(?:januari|jan|februari|feb|maret|mar|april|apr|mei|juni|jun|juli|jul|agustus|agu|agt|september|sept|sep|oktober|okt|november|nov|desember|des)\b/g, ' ')
     .replace(/\b\d+[\d.,]*(?:k|rb|ribu|jt|juta|yen|jpy|idr|rp)?\b/g, ' ')
     .replace(/\s+/g, ' ')
@@ -100,8 +140,10 @@ export async function handleDeleteRequest(
   const span = parseNaturalDateSpan(message, account.account.timezone)
   const amount = parseAmount(message, account.activeCurrency)
   const tokens = searchTokens(message)
+  const wantsLast = wantsLastTransaction(message)
+  const wantsAll = explicitlyAll(message)
 
-  if (!span.matchedText && !amount && !tokens.length) {
+  if (!span.matchedText && !amount && !tokens.length && !wantsLast) {
     return (
       `🗑️ *Catatan mana yang mau dihapus?*\n\n` +
       `Contoh:\n` +
@@ -118,7 +160,7 @@ export async function handleDeleteRequest(
     .is('deleted_at', null)
     .order('occurred_on', { ascending: false })
     .order('created_at', { ascending: false })
-    .limit(100)
+    .limit(wantsLast && !span.matchedText && !amount && !tokens.length ? 1 : 100)
 
   if (span.start && span.end) {
     query = query.gte('occurred_on', span.start).lte('occurred_on', span.end)
@@ -130,11 +172,10 @@ export async function handleDeleteRequest(
   let rows = data || []
   if (amount) rows = rows.filter((row: any) => Number(row.amount) === amount.amount && row.currency_code === amount.currencyCode)
   if (tokens.length) {
-    const matched = rows.filter((row: any) => {
+    rows = rows.filter((row: any) => {
       const hay = normalizeRuleText(`${row.merchant || ''} ${row.item_description || ''}`)
       return tokens.every((token) => hay.includes(token)) || tokens.some((token) => hay.includes(token))
     })
-    if (matched.length) rows = matched
   }
 
   if (!rows.length) {
@@ -154,7 +195,20 @@ export async function handleDeleteRequest(
     preview,
     period_label: periodLabel(span.start, span.end),
   }
+
+  // If the user named a target (for example "hapus makan kemarin") and
+  // several rows match, do not assume they meant every matching transaction.
+  // Ask them to choose one, or explicitly say SEMUA.
+  if (preview.length > 1 && !wantsAll && (tokens.length > 0 || Boolean(amount))) {
+    await savePending(supabase, account, pending, 'delete_transaction_select')
+    return formatDeleteChoices(preview)
+  }
+
   await savePending(supabase, account, pending)
+
+  if (preview.length === 1) {
+    return formatDeleteSingleConfirmation(preview[0])
+  }
 
   return formatDeleteConfirmation({
     count: preview.length,
@@ -175,7 +229,7 @@ export async function handlePendingDeleteResponse(
     .eq('phone_id', account.phone.id)
     .maybeSingle()
   if (error) throw error
-  if (!state || state.pending_intent !== 'delete_transactions_confirmation') return null
+  if (!state || !['delete_transactions_confirmation', 'delete_transaction_select'].includes(String(state.pending_intent || ''))) return null
 
   if (state.context_expires_at && new Date(state.context_expires_at).getTime() < Date.now()) {
     await clearPending(supabase, account)
@@ -185,20 +239,65 @@ export async function handlePendingDeleteResponse(
   const data = (state.pending_data || {}) as PendingDelete
   const text = normalizeRuleText(message)
 
-  if (/^(?:3|batal|batalkan|jangan|tidak|nggak|ga|gak|cancel)$/.test(text)) {
+  // A clearly different command releases the pending delete state instead of
+  // trapping the conversation.
+  if (/^(?:menu|help|bantuan|dashboard|currency|mata uang|kode tautkan|hubungkan nomor|edit|ubah|koreksi|betulkan|laporan|total|berapa|budget|insight)\b/.test(text)) {
+    await clearPending(supabase, account)
+    return null
+  }
+
+  if (state.pending_intent === 'delete_transaction_select') {
+    if (/^(?:batal|batalkan|jangan|tidak|nggak|ga|gak|cancel)$/.test(text)) {
+      await clearPending(supabase, account)
+      return `✅ Penghapusan dibatalkan. Tidak ada transaksi yang diubah.`
+    }
+
+    if (/^(?:semua|seluruh|semuanya|hapus semua)$/.test(text)) {
+      await savePending(supabase, account, data)
+      return formatDeleteConfirmation({
+        count: data.preview?.length || 0,
+        totals: totals(data.preview || []),
+        periodLabel: data.period_label,
+        preview: data.preview || [],
+      })
+    }
+
+    const index = parseChoiceIndex(message)
+    const selected = index === null ? null : data.preview?.[index]
+    if (!selected) {
+      return `Balas nomor transaksi yang ingin dihapus, *SEMUA*, atau *BATAL*.`
+    }
+
+    const selectedPending: PendingDelete = {
+      transaction_ids: [selected.id],
+      preview: [selected],
+      period_label: `pada ${selected.occurredOn}`,
+    }
+    await savePending(supabase, account, selectedPending)
+    return formatDeleteSingleConfirmation(selected)
+  }
+
+  const single = (data.preview || []).length === 1
+  const cancelPattern = single
+    ? /^(?:2|batal|batalkan|jangan|tidak|nggak|ga|gak|cancel)$/
+    : /^(?:3|batal|batalkan|jangan|tidak|nggak|ga|gak|cancel)$/
+
+  if (cancelPattern.test(text)) {
     await clearPending(supabase, account)
     return `✅ Penghapusan dibatalkan. Tidak ada transaksi yang diubah.`
   }
 
-  if (/^(?:2|rincian|detail|lihat rincian|lihat detail|tampilkan)$/.test(text)) {
+  if (!single && /^(?:2|rincian|detail|lihat rincian|lihat detail|tampilkan)$/.test(text)) {
     return formatDeleteDetails(data.preview || [])
   }
 
   if (!/^(?:1|ya|iya|yes|hapus|hapus semua|konfirmasi|lanjut|lanjutkan|oke|ok)$/.test(text)) {
-    return (
-      `🗑️ *Menunggu konfirmasi*\n\n` +
-      `Balas *1* untuk hapus semua, *2* untuk lihat rincian, atau *3* untuk batal.`
-    )
+    return single
+      ? `🗑️ *Menunggu konfirmasi*\n\nBalas *1* untuk hapus atau *2* untuk batal.`
+      : (
+        `🗑️ *Menunggu konfirmasi*\n\n` +
+        `Balas *1* untuk hapus semua, *2* untuk lihat rincian, atau *3* untuk batal.`
+      )
   }
 
   const ids = Array.isArray(data.transaction_ids) ? data.transaction_ids.filter(Boolean) : []

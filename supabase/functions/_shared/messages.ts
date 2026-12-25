@@ -9,7 +9,20 @@ function sanitizedPayload(payload: FonntePayload) {
   delete copy.secret_key
   delete copy.secretKey
   delete copy.key
+
+  // Fonnte media URLs can be temporary/signed. Persist only the fact that an
+  // attachment existed; processor.ts stores our private Storage path instead.
+  copy.has_attachment = Boolean(payload.url)
+  delete copy.url
   return copy
+}
+
+function attachmentExtension(payload: FonntePayload): string {
+  const explicit = String(payload.extension || '').trim().toLowerCase().replace(/^\./, '')
+  if (explicit) return explicit
+
+  const filename = String(payload.filename || '').trim()
+  return filename.match(/\.([a-z0-9]{2,8})$/i)?.[1]?.toLowerCase() || ''
 }
 
 export async function createInboundMessageLog(
@@ -38,6 +51,7 @@ export async function createInboundMessageLog(
   ].join('|')
 
   const dedupeKey = `fonnte:${await sha256Hex(dedupeSource)}`
+  const extension = attachmentExtension(args.payload)
 
   const { data, error } = await supabase
     .from('message_logs')
@@ -49,9 +63,9 @@ export async function createInboundMessageLog(
       dedupe_key: dedupeKey,
       direction: 'inbound',
       message_type: args.payload.url
-        ? /audio|ogg|mp3|wav|m4a/i.test(String(args.payload.extension || ''))
+        ? /^(?:mp3|m4a|wav|ogg|opus|webm|flac|mpeg|mpga)$/i.test(extension)
           ? 'audio'
-          : /jpg|jpeg|png|webp/i.test(String(args.payload.extension || ''))
+          : /^(?:jpg|jpeg|png|webp)$/i.test(extension)
             ? 'image'
             : 'document'
         : 'text',

@@ -1,584 +1,387 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useMemo, useState, type ChangeEvent, type MouseEvent } from 'react'
-import { useRouter } from 'next/navigation'
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
-import {
-  ArrowDownRight,
-  ArrowUpRight,
-  CalendarDays,
-  ChevronDown,
-  ChevronRight,
-  CircleDollarSign,
-  MessageCircleMore,
-  ReceiptText,
-  Store,
-  WalletCards,
-  X,
-} from 'lucide-react'
+import { useMemo, useRef, useState, useTransition } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { ArrowDownRight, ArrowUpRight, CalendarDays, ChevronDown, ChevronLeft, Ellipsis, LayoutGrid, MessageCircleMore, SlidersHorizontal, X } from 'lucide-react'
+import { CategoryIcon, NO_CATEGORY, shortCategory } from '@/components/finance/category'
+import { PeriodSheet } from '@/components/finance/period-sheet'
+import { Sheet } from '@/components/finance/sheet'
 import { formatMoney } from '@/lib/format'
+import { compactMoney } from '@/lib/money'
+import { buckets, monthDays, monthLabel, monthList, monthStart, monthEnd, MONTHS, periodLabel, periodQuery, shortDate, type Bucket, type DateRange, type Period } from '@/lib/period'
+import { treemap } from '@/lib/treemap'
 
-type Tx = {
+export type Tx = {
   id: string
   amount: number
-  currency_code: string
-  category_name: string | null
-  subcategory_name: string | null
+  category: string
+  subcategory: string | null
   merchant: string | null
-  item_description: string | null
-  payment_method: string | null
-  occurred_on: string
-  created_at: string
+  item: string | null
+  payment: string
+  date: string
+  createdAt: string
+}
+export type PreviousTx = Pick<Tx, 'amount' | 'category' | 'payment'>
+
+const REST = 'Kategori lain'
+const LIST_STEP = 10
+const MINIMUMS: Record<string, number[]> = {
+  IDR: [50_000, 100_000, 250_000, 500_000, 1_000_000],
+  JPY: [1_000, 3_000, 5_000, 10_000, 30_000],
 }
 
-type MonthOption = { value: string; label: string }
+const sum = (rows: { amount: number }[]) => rows.reduce((total, row) => total + row.amount, 0)
+const toggle = (list: string[], value: string) => list.includes(value) ? list.filter((item) => item !== value) : [...list, value]
+const title = (row: Tx) => row.item || row.merchant || 'Pengeluaran'
 
-type AreaChartClickState = {
-  activePayload?: Array<{ payload?: { date?: string } }>
+function groupSum<T extends { amount: number }>(rows: T[], key: (row: T) => string) {
+  const map = new Map<string, number>()
+  rows.forEach((row) => map.set(key(row), (map.get(key(row)) || 0) + row.amount))
+  return [...map].map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value)
 }
 
-type Props = {
+function fullDate(date: string) {
+  return new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`))
+}
+
+export function AnalyticsClient({ rows, previousRows, period, previous, parent, currency, currencies, activeCurrency, today, timeZone }: {
   rows: Tx[]
-  previousRows: Tx[]
+  previousRows: PreviousTx[]
+  period: Period
+  previous: DateRange
+  parent: Period | null
   currency: string
   currencies: string[]
-  month: string
-  monthLabel: string
-  monthOptions: MonthOption[]
-  daysInMonth: number
-  elapsedDays: number
-  compareLabel: string
-  initialCategory: string | null
-  initialDay: string | null
+  activeCurrency: string
   today: string
-}
-
-function total(rows: Tx[]) {
-  return rows.reduce((sum, row) => sum + Number(row.amount || 0), 0)
-}
-
-function pctChange(current: number, previous: number) {
-  if (previous === 0) return current === 0 ? 0 : null
-  return ((current - previous) / previous) * 100
-}
-
-function dateLabel(date: string, withYear = false) {
-  return new Intl.DateTimeFormat('id-ID', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    ...(withYear ? { year: 'numeric' } : {}),
-  }).format(new Date(`${date}T00:00:00`))
-}
-
-function shortDate(date: string) {
-  return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' }).format(new Date(`${date}T00:00:00`))
-}
-
-function recordedTime(value: string) {
-  if (!value) return '—'
-  return new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(new Date(value)).replace(':', '.')
-}
-
-function recordedDateTime(value: string) {
-  if (!value) return '—'
-  return new Intl.DateTimeFormat('id-ID', {
-    day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
-  }).format(new Date(value)).replace(':', '.')
-}
-
-function cleanLabel(value: string | null | undefined, fallback: string) {
-  const text = String(value || '').trim()
-  return text || fallback
-}
-
-function buildQuery(month: string, currency: string) {
-  const params = new URLSearchParams()
-  params.set('month', month)
-  params.set('currency', currency)
-  return `/dashboard/analytics?${params.toString()}`
-}
-
-function compactNumber(value: number) {
-  const abs = Math.abs(value)
-  const fmt = (number: number) => number.toLocaleString('id-ID', { maximumFractionDigits: number >= 10 ? 0 : 1 })
-  if (abs >= 1_000_000_000) return `${fmt(value / 1_000_000_000)}M`
-  if (abs >= 1_000_000) return `${fmt(value / 1_000_000)}jt`
-  if (abs >= 1_000) return `${fmt(value / 1_000)}rb`
-  return fmt(value)
-}
-
-function compactMoney(value: number, currency: string) {
-  if (!value) return '—'
-  if (currency === 'IDR') return compactNumber(value)
-  if (currency === 'JPY') return `¥${compactNumber(value)}`
-  return `${currency} ${compactNumber(value)}`
-}
-
-export function AnalyticsClient({
-  rows,
-  previousRows,
-  currency,
-  currencies,
-  month,
-  monthLabel,
-  monthOptions,
-  daysInMonth,
-  elapsedDays,
-  compareLabel,
-  initialCategory,
-  initialDay,
-  today,
-}: Props) {
+  timeZone: string
+}) {
   const router = useRouter()
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(initialCategory)
-  const [selectedDay, setSelectedDay] = useState<string | null>(initialDay)
+  const params = useSearchParams()
+  const [pending, startTransition] = useTransition()
+  const [sheet, setSheet] = useState<'period' | 'filter' | null>(null)
   const [detail, setDetail] = useState<Tx | null>(null)
-  const [expandedDays, setExpandedDays] = useState<Set<string>>(() => {
-    const first = rows[0]?.occurred_on
-    return new Set(first ? [first] : [])
-  })
+  const [month, setMonth] = useState(() => (period.to > today ? today : period.to).slice(0, 7))
+  const [day, setDay] = useState<string | null>(null)
+  const [hint, setHint] = useState<Bucket | null>(null)
+  const [limit, setLimit] = useState(LIST_STEP)
+  const listRef = useRef<HTMLElement>(null)
 
-  useEffect(() => {
-    function restoreFilters() {
-      const params = new URLSearchParams(window.location.search)
-      setSelectedCategory(params.get('category'))
-      const day = params.get('day')
-      setSelectedDay(day && day.startsWith(`${month}-`) ? day : null)
-    }
-    window.addEventListener('popstate', restoreFilters)
-    return () => window.removeEventListener('popstate', restoreFilters)
-  }, [month])
+  const query = params.toString()
+  const filter = useMemo(() => {
+    const search = new URLSearchParams(query)
+    return { cats: search.getAll('cat'), pays: search.getAll('pay'), min: Math.max(0, Number(search.get('min')) || 0) }
+  }, [query])
 
-  useEffect(() => {
-    if (!detail) return
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') setDetail(null)
-    }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      window.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [detail])
-
-  function syncDrilldown(category: string | null, day: string | null) {
-    const url = new URL(window.location.href)
-    if (category) url.searchParams.set('category', category)
-    else url.searchParams.delete('category')
-    if (day) url.searchParams.set('day', day)
-    else url.searchParams.delete('day')
-    window.history.pushState({}, '', `${url.pathname}?${url.searchParams.toString()}`)
+  function setFilter(next: Partial<typeof filter>) {
+    const merged = { ...filter, ...next }
+    const search = new URLSearchParams(query)
+    for (const key of ['cat', 'pay', 'min']) search.delete(key)
+    merged.cats.forEach((value) => search.append('cat', value))
+    merged.pays.forEach((value) => search.append('pay', value))
+    if (merged.min) search.set('min', String(merged.min))
+    window.history.pushState(null, '', `?${search}`)
+    setDay(null)
+    setLimit(LIST_STEP)
   }
 
-  const categories = useMemo(() => {
-    const map = new Map<string, number>()
-    rows.forEach((row) => {
-      const name = cleanLabel(row.category_name, 'Perlu kategori')
-      map.set(name, (map.get(name) || 0) + Number(row.amount || 0))
-    })
-    return [...map.entries()]
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => b.value - a.value)
-  }, [rows])
+  function go(next: Period, options: { parent?: Period; currency?: string } = {}) {
+    const search = new URLSearchParams(query)
+    const [from, to] = periodQuery(next)
+    search.set('from', from)
+    search.set('to', to)
+    if (options.parent) search.set('up', periodQuery(options.parent).join('~'))
+    else search.delete('up')
+    if (options.currency) {
+      search.set('currency', options.currency)
+      search.delete('min')
+    }
+    setSheet(null)
+    startTransition(() => router.push(`/dashboard/analytics?${search}`, { scroll: false }))
+  }
 
-  const filteredRows = useMemo(
-    () => selectedCategory ? rows.filter((row) => cleanLabel(row.category_name, 'Perlu kategori') === selectedCategory) : rows,
-    [rows, selectedCategory],
-  )
-  const filteredPrevious = useMemo(
-    () => selectedCategory ? previousRows.filter((row) => cleanLabel(row.category_name, 'Perlu kategori') === selectedCategory) : previousRows,
-    [previousRows, selectedCategory],
-  )
+  const passes = useMemo(() => ({ category, payment, amount }: PreviousTx, skip?: 'category' | 'payment') =>
+    (skip === 'category' || !filter.cats.length || filter.cats.includes(category))
+    && (skip === 'payment' || !filter.pays.length || filter.pays.includes(payment))
+    && amount >= filter.min, [filter])
 
-  const baseTotal = total(rows)
-  const currentTotal = total(filteredRows)
-  const previousTotal = total(filteredPrevious)
-  const change = pctChange(currentTotal, previousTotal)
-  const dailyAverage = currentTotal / Math.max(1, elapsedDays)
+  const filtered = useMemo(() => rows.filter((row) => passes(row)), [rows, passes])
+  const total = sum(filtered)
+  const previousTotal = useMemo(() => sum(previousRows.filter((row) => passes(row))), [previousRows, passes])
+  const change = previousTotal ? ((total - previousTotal) / previousTotal) * 100 : null
 
-  const daily = useMemo(() => {
-    const map = new Map<string, { total: number; count: number }>()
-    filteredRows.forEach((row) => {
-      const current = map.get(row.occurred_on) || { total: 0, count: 0 }
-      current.total += Number(row.amount || 0)
-      current.count += 1
-      map.set(row.occurred_on, current)
-    })
-    return Array.from({ length: daysInMonth }, (_, index) => {
-      const day = String(index + 1).padStart(2, '0')
-      const date = `${month}-${day}`
-      const current = map.get(date) || { total: 0, count: 0 }
-      return { date, label: String(index + 1), total: current.total, count: current.count }
-    })
-  }, [filteredRows, daysInMonth, month])
+  const bars = useMemo(() => buckets(period).map((bucket) => ({
+    ...bucket,
+    value: sum(filtered.filter((row) => row.date >= bucket.from && row.date <= bucket.to)),
+  })), [period, filtered])
+  const maxBar = Math.max(1, ...bars.map((bar) => bar.value))
+  const showValues = bars.length <= 8
+  const labelStep = Math.ceil(bars.length / 8)
 
-  const highestDay = useMemo(
-    () => daily.reduce((best, day) => day.total > best.total ? day : best, { date: '', label: '', total: 0, count: 0 }),
-    [daily],
-  )
+  const categories = useMemo(() => groupSum(rows.filter((row) => passes(row, 'category')), (row) => row.category), [rows, passes])
+  const categoryTotal = categories.reduce((all, item) => all + item.value, 0)
+  const tiles = useMemo(() => {
+    const big = categories.filter((item, index) => index < 7 && item.value / categoryTotal >= 0.04)
+    const rest = categories.slice(big.length).reduce((all, item) => all + item.value, 0)
+    return treemap(rest ? [...big, { name: REST, value: rest }] : big)
+  }, [categories, categoryTotal])
 
-  const merchants = useMemo(() => {
-    const map = new Map<string, { total: number; count: number }>()
-    filteredRows.forEach((row) => {
-      const name = cleanLabel(row.merchant, cleanLabel(row.item_description, 'Tanpa merchant'))
-      const current = map.get(name) || { total: 0, count: 0 }
-      current.total += Number(row.amount || 0)
-      current.count += 1
-      map.set(name, current)
-    })
-    return [...map.entries()]
-      .map(([name, value]) => ({ name, ...value }))
-      .sort((a, b) => b.total - a.total)
-      .slice(0, 6)
-  }, [filteredRows])
+  const strip = useMemo(() => {
+    const counts = new Map<string, number>()
+    rows.forEach((row) => counts.set(row.category, (counts.get(row.category) || 0) + 1))
+    filter.cats.forEach((name) => { if (!counts.has(name)) counts.set(name, 0) })
+    return [...counts].sort((a, b) => b[1] - a[1]).map(([name]) => name)
+  }, [rows, filter.cats])
 
   const payments = useMemo(() => {
-    const map = new Map<string, { total: number; count: number }>()
-    filteredRows.forEach((row) => {
-      const name = cleanLabel(row.payment_method, 'Tidak diketahui')
-      const current = map.get(name) || { total: 0, count: 0 }
-      current.total += Number(row.amount || 0)
-      current.count += 1
-      map.set(name, current)
+    const counts = new Map<string, number>(rows.map((row) => [row.payment, 0]))
+    filter.pays.forEach((name) => counts.set(name, 0))
+    rows.forEach((row) => { if (passes(row, 'payment')) counts.set(row.payment, (counts.get(row.payment) || 0) + 1) })
+    return [...counts].sort((a, b) => b[1] - a[1])
+  }, [rows, passes, filter.pays])
+
+  const places = useMemo(() => groupSum(filtered, (row) => row.merchant || row.item || 'Tanpa nama').slice(0, 5), [filtered])
+
+  const months = monthList(period.from, period.to)
+  const days = useMemo(() => {
+    const totals = new Map(groupSum(filtered.filter((row) => row.date.startsWith(month)), (row) => row.date).map((item) => [item.name, item.value]))
+    return Array.from({ length: monthDays(month) }, (_, index) => {
+      const date = `${month}-${String(index + 1).padStart(2, '0')}`
+      return { date, value: totals.get(date) || 0 }
     })
-    return [...map.entries()]
-      .map(([name, value]) => ({ name, ...value }))
-      .sort((a, b) => b.total - a.total)
-      .slice(0, 6)
-  }, [filteredRows])
+  }, [filtered, month])
+  const maxDay = Math.max(1, ...days.map((item) => item.value))
+  const offset = (new Date(`${month}-01T00:00:00Z`).getUTCDay() + 6) % 7
 
-  const history = useMemo(() => {
-    const source = selectedDay ? filteredRows.filter((row) => row.occurred_on === selectedDay) : filteredRows
-    const map = new Map<string, Tx[]>()
-    source.forEach((row) => {
-      const group = map.get(row.occurred_on) || []
-      group.push(row)
-      map.set(row.occurred_on, group)
-    })
-    return [...map.entries()]
-      .sort(([a], [b]) => b.localeCompare(a))
-      .map(([date, entries]) => ({
-        date,
-        rows: entries.sort((a, b) => Number(b.amount) - Number(a.amount)),
-        total: total(entries),
-      }))
-  }, [filteredRows, selectedDay])
+  const listed = day ? filtered.filter((row) => row.date === day) : filtered
+  const groups = new Map<string, Tx[]>()
+  listed.slice(0, limit).forEach((row) => groups.set(row.date, [...(groups.get(row.date) || []), row]))
 
-  const maxCategory = Math.max(1, ...categories.map((item) => item.value))
-  const maxMerchant = Math.max(1, ...merchants.map((item) => item.total))
-  const maxDaily = Math.max(1, ...daily.map((item) => item.total))
+  const activeFilters = filter.cats.length + filter.pays.length + (filter.min ? 1 : 0)
+  const extraFilters = filter.pays.length + (filter.min ? 1 : 0) + (currency !== activeCurrency ? 1 : 0)
+  const anyFilter = activeFilters > 0
 
-  const calendarCells = useMemo(() => {
-    const first = new Date(`${month}-01T00:00:00`).getDay()
-    const mondayOffset = (first + 6) % 7
-    return [
-      ...Array.from({ length: mondayOffset }, (_, i) => ({ empty: true, key: `empty-${i}` } as const)),
-      ...daily.map((day) => ({ empty: false, key: day.date, ...day } as const)),
-    ]
-  }, [daily, month])
-
-  const topCategory = selectedCategory ? { name: selectedCategory, value: currentTotal } : (categories[0] || null)
-  const topMerchant = merchants[0] || null
-  const topPayment = payments[0] || null
-
-  function go(nextMonth = month, nextCurrency = currency) {
-    router.replace(buildQuery(nextMonth, nextCurrency), { scroll: false })
-  }
-
-  function pickCategory(name: string) {
-    const next = selectedCategory === name ? null : name
-    setSelectedCategory(next)
-    setSelectedDay(null)
-    syncDrilldown(next, null)
-  }
-
-  function pickDay(date: string) {
-    const next = selectedDay === date ? null : date
-    setSelectedDay(next)
-    syncDrilldown(selectedCategory, next)
-    if (next) setExpandedDays(new Set([next]))
-    window.setTimeout(() => document.getElementById('analytics-history')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80)
-  }
-
-  function toggleDay(date: string) {
-    setExpandedDays((old) => {
-      const next = new Set(old)
-      if (next.has(date)) next.delete(date)
-      else next.add(date)
-      return next
-    })
+  function openBar(bar: Bucket) {
+    if (bar.kind === 'day') {
+      setMonth(bar.from.slice(0, 7))
+      setDay(day === bar.from ? null : bar.from)
+      return
+    }
+    const key = bar.from.slice(0, 7)
+    const whole = bar.from === monthStart(key) && bar.to === monthEnd(key)
+    const next: Period = whole
+      ? { from: bar.from, to: bar.to, mode: 'month' }
+      : { from: bar.from, to: bar.to > today ? today : bar.to, mode: 'day' }
+    go(next, { parent: parent || period })
   }
 
   return (
-    <div className="analytics-page analytics-v16">
-      <header className="analytics-app-header">
-        <div>
-          <p className="eyebrow">Keuangan pribadi</p>
-          <h1>Analitik</h1>
-          <p>Ringkas, visual, dan bisa ditelusuri sampai transaksi harian.</p>
+    <div className="fx">
+      <h1 className="fx-sr">Analitik</h1>
+      <div className="fx-bar">
+        <div className="fx-bar-row">
+          {parent ? <button type="button" className="fx-pill" onClick={() => go(parent)} aria-label={`Kembali ke ${periodLabel(parent)}`}><ChevronLeft size={20} /></button> : null}
+          <button type="button" className="fx-pill fx-pill-wide" onClick={() => setSheet('period')} aria-haspopup="dialog">
+            <CalendarDays size={20} aria-hidden="true" /><span>{periodLabel(period)}</span><ChevronDown size={18} aria-hidden="true" />
+          </button>
+          <button type="button" className="fx-pill" onClick={() => setSheet('filter')} aria-haspopup="dialog" aria-label={`Filter${activeFilters ? `, ${activeFilters} aktif` : ''}`}>
+            <SlidersHorizontal size={20} aria-hidden="true" />{activeFilters ? <span className="fx-badge">{activeFilters}</span> : null}
+          </button>
         </div>
-        <div className="analytics-controls ios-filter-row" aria-label="Filter analitik">
-          <label>
-            <span>Periode</span>
-            <select value={month} onChange={(event: ChangeEvent<HTMLSelectElement>) => go(event.target.value, currency)}>
-              {monthOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-            </select>
-          </label>
-          <label>
-            <span>Mata uang</span>
-            <select value={currency} onChange={(event: ChangeEvent<HTMLSelectElement>) => go(month, event.target.value)}>
-              {currencies.map((item) => <option key={item} value={item}>{item}</option>)}
-            </select>
-          </label>
+      </div>
+      <div className="fx-quick">
+        <div className="fx-strip" role="group" aria-label="Filter kategori">
+          <button type="button" className="fx-cat" aria-pressed={!filter.cats.length} onClick={() => setFilter({ cats: [] })}><span><LayoutGrid size={20} aria-hidden="true" /></span>Semua</button>
+          {strip.map((name) => (
+            <button type="button" className="fx-cat" key={name} title={name} aria-pressed={filter.cats.includes(name)} onClick={() => setFilter({ cats: toggle(filter.cats, name) })}>
+              <span><CategoryIcon name={name} /></span>{shortCategory(name)}
+            </button>
+          ))}
         </div>
-      </header>
-
-      {selectedCategory ? (
-        <div className="analytics-active-filter" role="status">
-          <span>Kategori aktif: <strong>{selectedCategory}</strong></span>
-          <button type="button" onClick={() => { setSelectedCategory(null); syncDrilldown(null, selectedDay) }} aria-label="Hapus filter kategori"><X size={15}/></button>
-        </div>
-      ) : null}
-
-      <section className="ios-card analytics-hero" aria-label="Ringkasan periode">
-        <div className="analytics-hero-top">
-          <div>
-            <span className="ios-kicker">{selectedCategory ? selectedCategory : monthLabel}</span>
-            <h2>Total Pengeluaran</h2>
+        {extraFilters ? (
+          <div className="fx-chips">
+            {currency !== activeCurrency ? <button type="button" onClick={() => go(period, { currency: activeCurrency })} aria-label={`Hapus filter ${currency}`}>{currency}<X size={14} /></button> : null}
+            {filter.pays.map((name) => <button type="button" key={name} onClick={() => setFilter({ pays: toggle(filter.pays, name) })} aria-label={`Hapus filter ${name}`}>{name}<X size={14} /></button>)}
+            {filter.min ? <button type="button" onClick={() => setFilter({ min: 0 })} aria-label="Hapus filter nominal">≥ {compactMoney(filter.min, currency)}<X size={14} /></button> : null}
           </div>
-          <span className="currency-chip">{currency}</span>
-        </div>
-        <strong className="hero-amount">{formatMoney(currentTotal, currency)}</strong>
-        <div className="hero-change-row">
-          <span className={`hero-change ${change === null ? '' : change > 0 ? 'trend-up' : change < 0 ? 'trend-down' : ''}`}>
-            {change === null ? 'Periode baru' : (
+        ) : null}
+      </div>
+
+      <div className="fx-grid" aria-busy={pending}>
+        <section className="fx-card" aria-label="Total pengeluaran">
+          <strong className="fx-total">{formatMoney(total, currency)}</strong>
+          <p className="fx-change">
+            {change === null ? 'Belum ada pembanding' : (
               <>
-                {change > 0 ? <ArrowUpRight size={16}/> : change < 0 ? <ArrowDownRight size={16}/> : null}
-                {Math.abs(change).toFixed(1)}%
+                <b className={change > 0 ? 'up' : 'down'}>{change > 0 ? <ArrowUpRight size={16} aria-hidden="true" /> : <ArrowDownRight size={16} aria-hidden="true" />}<span className="fx-sr">{change > 0 ? 'Naik' : 'Turun'} </span>{Math.abs(change).toFixed(0)}%</b>
+                vs {periodLabel(previous)}
               </>
             )}
-          </span>
-          <span>{compareLabel}</span>
-        </div>
-        <div className="hero-metrics">
-          <div><span>Rata-rata / hari</span><strong>{formatMoney(dailyAverage, currency)}</strong></div>
-          <div><span>Transaksi</span><strong>{filteredRows.length}</strong></div>
-          <div><span>Periode pembanding</span><strong>{formatMoney(previousTotal, currency)}</strong></div>
-        </div>
-      </section>
-
-      <section className="ios-card analytics-trend-card">
-        <div className="ios-card-heading">
-          <div><span className="ios-kicker">Trend</span><h2>Pengeluaran harian</h2><p>Tap titik untuk membuka histori hari tersebut.</p></div>
-          <CalendarDays size={20} aria-hidden="true"/>
-        </div>
-        <div className="analytics-chart-large">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={daily} margin={{ top: 12, right: 10, left: -8, bottom: 0 }} onClick={(state) => {
-              const chartState = state as AreaChartClickState | undefined
-              const date = chartState?.activePayload?.[0]?.payload?.date
-              if (date) pickDay(String(date))
-            }}>
-              <defs>
-                <linearGradient id="analyticsAreaV16" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.24}/>
-                  <stop offset="100%" stopColor="var(--accent)" stopOpacity={0.015}/>
-                </linearGradient>
-              </defs>
-              <CartesianGrid vertical={false} stroke="var(--analytics-grid)" strokeDasharray="3 6"/>
-              <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--muted)' }} interval="preserveStartEnd"/>
-              <YAxis width={62} axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--muted)' }} tickFormatter={(value: number) => compactNumber(value)}/>
-              <Tooltip cursor={{ stroke: 'var(--line-strong)', strokeDasharray: '4 4' }} content={({ active, payload }) => {
-                const point = payload?.[0]?.payload as { date?: string; total?: number; count?: number } | undefined
-                if (!active || !point?.date) return null
-                return <div className="analytics-tooltip"><strong>{dateLabel(point.date)}</strong><span>{formatMoney(point.total || 0, currency)}</span><small>{point.count || 0} transaksi</small></div>
-              }}/>
-              <Area type="monotone" dataKey="total" stroke="var(--accent)" strokeWidth={2.6} fill="url(#analyticsAreaV16)" activeDot={{ r: 5, strokeWidth: 2 }} dot={false}/>
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-      </section>
-
-      <section className="quick-insights" aria-label="Sorotan periode">
-        <article className="insight-card insight-mint">
-          <span className="insight-icon"><CalendarDays size={18}/></span>
-          <span>Hari terboros</span>
-          <strong>{highestDay.total ? shortDate(highestDay.date) : '—'}</strong>
-          <small>{highestDay.total ? formatMoney(highestDay.total, currency) : 'Belum ada data'}</small>
-        </article>
-        <article className="insight-card insight-blue">
-          <span className="insight-icon"><CircleDollarSign size={18}/></span>
-          <span>Kategori terbesar</span>
-          <strong>{topCategory?.name || '—'}</strong>
-          <small>{topCategory ? formatMoney(topCategory.value, currency) : 'Belum ada data'}</small>
-        </article>
-        <article className="insight-card insight-sky">
-          <span className="insight-icon"><Store size={18}/></span>
-          <span>Top merchant</span>
-          <strong>{topMerchant?.name || '—'}</strong>
-          <small>{topMerchant ? `${topMerchant.count} transaksi · ${formatMoney(topMerchant.total, currency)}` : 'Belum ada data'}</small>
-        </article>
-        <article className="insight-card insight-amber">
-          <span className="insight-icon"><WalletCards size={18}/></span>
-          <span>Pembayaran utama</span>
-          <strong>{topPayment?.name || '—'}</strong>
-          <small>{topPayment ? `${topPayment.count} transaksi · ${formatMoney(topPayment.total, currency)}` : 'Belum ada data'}</small>
-        </article>
-      </section>
-
-      <div className="analytics-module-grid">
-        <section className="ios-card analytics-module-card">
-          <div className="ios-card-heading">
-            <div><span className="ios-kicker">Breakdown</span><h2>Kategori</h2><p>Tap kategori untuk memfilter seluruh halaman.</p></div>
-            <CircleDollarSign size={20} aria-hidden="true"/>
+          </p>
+          <div className="fx-columns" onMouseLeave={() => setHint(null)}>
+            <output className="fx-hint">{hint ? `${hint.kind === 'month' ? hint.label : periodLabel({ from: hint.from, to: hint.to })} · ${formatMoney(bars.find((bar) => bar.from === hint.from)?.value || 0, currency)}` : ''}</output>
+            {bars.map((bar, index) => (
+              <button
+                type="button"
+                key={bar.from}
+                aria-label={`${bar.kind === 'month' ? monthLabel(bar.from) : periodLabel({ from: bar.from, to: bar.to })}, ${formatMoney(bar.value, currency)}`}
+                aria-pressed={bar.kind === 'day' ? day === bar.from : undefined}
+                disabled={!bar.value}
+                onMouseEnter={() => setHint(showValues ? null : bar)}
+                onFocus={() => setHint(showValues ? null : bar)}
+                onBlur={() => setHint(null)}
+                onClick={() => openBar(bar)}
+              >
+                {showValues && bar.value ? <em>{compactMoney(bar.value, currency)}</em> : null}
+                <i style={{ height: `${(bar.value / maxBar) * 72}%` }} />
+                <span>{index % labelStep === 0 ? bar.label : ''}</span>
+              </button>
+            ))}
           </div>
-          {categories.length ? (
-            <div className="rank-list">
-              {categories.slice(0, 7).map((item) => {
-                const share = baseTotal ? (item.value / baseTotal) * 100 : 0
-                const active = selectedCategory === item.name
+        </section>
+
+        <section className="fx-card">
+          <h2>Kategori</h2>
+          {tiles.length ? (
+            <div className="fx-tree">
+              {tiles.map((tile) => {
+                const share = Math.round((tile.value / categoryTotal) * 100)
+                const active = filter.cats.includes(tile.name)
+                const rest = tile.name === REST
+                const flat = tile.h < 38 && tile.w > 32
                 return (
-                  <button type="button" className={`rank-row ${active ? 'active' : ''}`} key={item.name} onClick={() => pickCategory(item.name)}>
-                    <span className="rank-copy"><strong>{item.name}</strong><small>{share.toFixed(0)}% dari periode</small></span>
-                    <span className="rank-visual"><i style={{ width: `${Math.max(3, (item.value / maxCategory) * 100)}%` }}/></span>
-                    <span className="rank-value">{formatMoney(item.value, currency)}</span>
+                  <button
+                    type="button"
+                    key={tile.name}
+                    className={`${flat ? 'flat' : ''} ${filter.cats.length && !active ? 'dim' : ''}`}
+                    style={{ left: `${tile.x}%`, top: `${tile.y}%`, width: `calc(${tile.w}% - 3px)`, height: `calc(${tile.h}% - 3px)`, '--level': `${20 + (tile.value / tiles[0].value) * 80}%` } as React.CSSProperties}
+                    title={`${tile.name} · ${formatMoney(tile.value, currency)}`}
+                    aria-label={`${tile.name}, ${formatMoney(tile.value, currency)}, ${share}%`}
+                    aria-pressed={rest ? undefined : active}
+                    onClick={() => rest ? setSheet('filter') : setFilter({ cats: toggle(filter.cats, tile.name) })}
+                  >
+                    {rest ? <Ellipsis size={18} aria-hidden="true" /> : <CategoryIcon name={tile.name} size={18} />}
+                    <span><b>{share}%</b>{tile.w * 3.1 > shortCategory(tile.name).length * 7 + 18 && tile.h > 22 ? <small>{shortCategory(tile.name)}</small> : null}</span>
                   </button>
                 )
               })}
             </div>
-          ) : <div className="analytics-empty">Belum ada kategori pada periode ini.</div>}
+          ) : <p className="fx-empty">Belum ada pengeluaran di periode ini.</p>}
         </section>
 
-        <section className="ios-card analytics-module-card">
-          <div className="ios-card-heading">
-            <div><span className="ios-kicker">Tempat</span><h2>Top merchant</h2><p>Merchant dengan akumulasi pengeluaran terbesar.</p></div>
-            <Store size={20} aria-hidden="true"/>
+        <section className="fx-card">
+          <h2>Harian</h2>
+          {months.length > 1 ? (
+            <div className="fx-tabs" role="group" aria-label="Bulan di kalender" ref={(node) => { if (node && !node.dataset.ready) { node.dataset.ready = '1'; node.scrollLeft = node.scrollWidth } }}>
+              {months.map((item) => <button type="button" key={item} aria-pressed={item === month} aria-label={monthLabel(item)} onClick={() => { setMonth(item); setDay(null) }}>{MONTHS[Number(item.slice(5)) - 1]}</button>)}
+            </div>
+          ) : null}
+          <div className="fx-calendar">
+            {['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'].map((name) => <small key={name} aria-hidden="true">{name}</small>)}
+            {days.map((item, index) => (
+              <button
+                type="button"
+                key={item.date}
+                className={`${item.value ? 'has' : ''} ${item.date === today ? 'today' : ''}`}
+                style={{ ...(index === 0 ? { gridColumnStart: offset + 1 } : {}), '--level': `${15 + (item.value / maxDay) * 85}%` } as React.CSSProperties}
+                disabled={!item.value}
+                aria-pressed={day === item.date}
+                aria-label={`${shortDate(item.date)}, ${formatMoney(item.value, currency)}`}
+                onClick={() => setDay(day === item.date ? null : item.date)}
+              >{index + 1}{item.value ? <b>{compactMoney(item.value, currency)}</b> : null}</button>
+            ))}
           </div>
-          {merchants.length ? (
-            <div className="rank-list compact">
-              {merchants.map((item) => (
-                <div className="rank-row static" key={item.name}>
-                  <span className="rank-copy"><strong>{item.name}</strong><small>{item.count} transaksi</small></span>
-                  <span className="rank-visual"><i style={{ width: `${Math.max(3, (item.total / maxMerchant) * 100)}%` }}/></span>
-                  <span className="rank-value">{formatMoney(item.total, currency)}</span>
-                </div>
+        </section>
+
+        <section className="fx-card fx-list" ref={listRef} aria-live="polite">
+          <div className="fx-card-head">
+            <h2>{day ? periodLabel({ from: day, to: day }) : `${listed.length} transaksi`}</h2>
+            {day ? <button type="button" className="fx-text-button" onClick={() => setDay(null)}>Semua hari</button> : null}
+          </div>
+          {[...groups].map(([date, items]) => (
+            <div key={date}>
+              {day ? null : <h3>{shortDate(date)} {date.slice(0, 4)}</h3>}
+              {items.map((row) => (
+                <button type="button" className="fx-tx" key={row.id} onClick={() => setDetail(row)} aria-haspopup="dialog">
+                  <span className="fx-tx-icon"><CategoryIcon name={row.category} size={18} /></span>
+                  <span className="fx-tx-copy"><strong>{title(row)}</strong><small>{[row.merchant !== title(row) ? row.merchant : null, row.payment].filter(Boolean).join(' · ')}</small></span>
+                  <b>{formatMoney(row.amount, currency)}</b>
+                </button>
               ))}
             </div>
-          ) : <div className="analytics-empty">Belum ada merchant pada periode ini.</div>}
+          ))}
+          {listed.length > limit ? <button type="button" className="fx-secondary" onClick={() => setLimit(limit + LIST_STEP)}>Tampilkan {Math.min(LIST_STEP, listed.length - limit)} lagi</button> : null}
+          {!listed.length ? (
+            <div className="fx-empty">
+              <p>{anyFilter ? 'Tidak ada transaksi yang cocok.' : 'Belum ada transaksi di periode ini.'}</p>
+              {anyFilter ? <button type="button" className="fx-secondary" onClick={() => setFilter({ cats: [], pays: [], min: 0 })}>Hapus filter</button> : <Link className="fx-secondary" href="/dashboard/chat">Catat lewat Chat</Link>}
+            </div>
+          ) : null}
         </section>
+
+        {places.length ? (
+          <section className="fx-card fx-wide">
+            <h2>Tempat teratas</h2>
+            <ul className="fx-places">
+              {places.map((place) => <li key={place.name}><span title={place.name}>{place.name}</span><i style={{ width: `${(place.value / places[0].value) * 100}%` }} /><b title={formatMoney(place.value, currency)}>{compactMoney(place.value, currency)}</b></li>)}
+            </ul>
+          </section>
+        ) : null}
       </div>
 
-      <div className="analytics-pattern-grid-v16">
-        <section className="ios-card analytics-calendar-card">
-          <div className="ios-card-heading">
-            <div><span className="ios-kicker">Pola harian</span><h2>{monthLabel}</h2><p>Nominal terlihat langsung; warna menunjukkan intensitas relatif.</p></div>
-            <CalendarDays size={20} aria-hidden="true"/>
-          </div>
-          <div className="calendar-weekdays" aria-hidden="true">{['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map((day) => <span key={day}>{day}</span>)}</div>
-          <div className="spending-calendar">
-            {calendarCells.map((cell) => {
-              if (cell.empty) return <span className="calendar-cell empty" key={cell.key}/>
-              const level = cell.total === 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((cell.total / maxDaily) * 4)))
-              const isToday = cell.date === today
-              const isPeak = highestDay.total > 0 && cell.date === highestDay.date
-              return (
-                <button
-                  type="button"
-                  key={cell.key}
-                  className={`calendar-cell heat-${level} ${selectedDay === cell.date ? 'selected' : ''} ${isToday ? 'today' : ''} ${isPeak ? 'peak' : ''}`}
-                  onClick={() => pickDay(cell.date)}
-                  title={`${dateLabel(cell.date)} · ${formatMoney(cell.total, currency)} · ${cell.count} transaksi`}
-                  aria-label={`${dateLabel(cell.date)}, ${formatMoney(cell.total, currency)}, ${cell.count} transaksi`}
-                >
-                  <span className="calendar-date">{Number(cell.label)}{isToday ? <i className="calendar-today-dot"/> : null}</span>
-                  <strong className="calendar-amount">{compactMoney(cell.total, currency)}</strong>
-                  <small className="calendar-count">{cell.count ? `${cell.count} trx` : '—'}</small>
-                </button>
-              )
-            })}
-          </div>
-          <div className="heat-legend"><span>Lebih rendah</span><i className="heat-1"/><i className="heat-2"/><i className="heat-3"/><i className="heat-4"/><span>Lebih tinggi</span></div>
-        </section>
+      {sheet === 'period' ? <PeriodSheet period={period} today={today} onApply={(next) => go(next)} onClose={() => setSheet(null)} /> : null}
 
-        <section className="ios-card analytics-module-card payment-section">
-          <div className="ios-card-heading">
-            <div><span className="ios-kicker">Pembayaran</span><h2>Metode pembayaran</h2><p>Distribusi cara kamu membayar.</p></div>
-            <WalletCards size={20} aria-hidden="true"/>
-          </div>
-          {payments.length ? <div className="payment-list">{payments.map((item) => {
-            const share = currentTotal ? (item.total / currentTotal) * 100 : 0
-            return <div className="payment-row" key={item.name}><div><strong>{item.name}</strong><span>{item.count} transaksi</span></div><div className="payment-amount"><strong>{formatMoney(item.total, currency)}</strong><span>{share.toFixed(0)}%</span></div></div>
-          })}</div> : <div className="analytics-empty">Belum ada data metode pembayaran.</div>}
-        </section>
-      </div>
-
-      <section className="ios-card analytics-history-card" id="analytics-history">
-        <div className="ios-card-heading history-heading">
-          <div>
-            <span className="ios-kicker">Detail harian</span>
-            <h2>Riwayat pengeluaran</h2>
-            <p>{selectedDay ? `Menampilkan ${dateLabel(selectedDay, true)}.` : 'Dikelompokkan per hari agar mudah ditelusuri.'}</p>
-          </div>
-          <div className="history-actions">
-            {selectedDay ? <button type="button" className="history-clear" onClick={() => { setSelectedDay(null); syncDrilldown(selectedCategory, null) }}><X size={14}/> Semua hari</button> : null}
-            <ReceiptText size={20} aria-hidden="true"/>
-          </div>
-        </div>
-
-        {history.length ? <div className="history-days">{history.map((group, index) => {
-          const open = selectedDay === group.date || expandedDays.has(group.date) || index === 0
-          return (
-            <article className="history-day" key={group.date}>
-              <button type="button" className="history-day-toggle" onClick={() => toggleDay(group.date)} aria-expanded={open}>
-                <span className="history-chevron">{open ? <ChevronDown size={17}/> : <ChevronRight size={17}/>}</span>
-                <span className="history-day-copy"><strong>{dateLabel(group.date)}</strong><small>{group.rows.length} transaksi</small></span>
-                <span className="history-day-total">{formatMoney(group.total, currency)}</span>
+      {sheet === 'filter' ? (
+        <Sheet
+          title="Filter"
+          onClose={() => setSheet(null)}
+          action={anyFilter ? <button type="button" className="fx-text-button" onClick={() => setFilter({ cats: [], pays: [], min: 0 })}>Reset</button> : null}
+          footer={<button type="button" className="fx-primary" onClick={() => { setSheet(null); window.setTimeout(() => listRef.current?.scrollIntoView({ block: 'start' }), 0) }}>Lihat {filtered.length} transaksi</button>}
+        >
+          <h3>Kategori</h3>
+          <div className="fx-cat-grid">
+            {strip.map((name) => (
+              <button type="button" className="fx-cat" key={name} title={name} aria-pressed={filter.cats.includes(name)} onClick={() => setFilter({ cats: toggle(filter.cats, name) })}>
+                <span><CategoryIcon name={name} /></span>{shortCategory(name)}<small>{compactMoney(categories.find((item) => item.name === name)?.value || 0, currency)}</small>
               </button>
-              {open ? <div className="history-transactions">{group.rows.map((row) => (
-                <button type="button" className="history-transaction" key={row.id} onClick={() => setDetail(row)}>
-                  <span className="transaction-icon"><ReceiptText size={16}/></span>
-                  <span className="transaction-copy">
-                    <strong>{cleanLabel(row.item_description, cleanLabel(row.merchant, 'Pengeluaran'))}</strong>
-                    <small>{cleanLabel(row.category_name, 'Perlu kategori')}{row.subcategory_name ? ` · ${row.subcategory_name}` : ''}{row.payment_method ? ` · ${row.payment_method}` : ''} · Dicatat {recordedTime(row.created_at)}</small>
-                  </span>
-                  <span className="transaction-amount">{formatMoney(row.amount, currency)}</span>
-                  <ChevronRight className="transaction-open" size={16}/>
-                </button>
-              ))}</div> : null}
-            </article>
-          )
-        })}</div> : <div className="analytics-empty large">Tidak ada transaksi pada filter ini.</div>}
-      </section>
+            ))}
+          </div>
+          <h3>Pembayaran</h3>
+          <div className="fx-options">
+            {payments.map(([name, count]) => <button type="button" className="fx-option" key={name} aria-pressed={filter.pays.includes(name)} onClick={() => setFilter({ pays: toggle(filter.pays, name) })}>{name} · {count}</button>)}
+          </div>
+          <h3>Nominal minimal</h3>
+          <div className="fx-options">
+            {[0, ...(MINIMUMS[currency] || MINIMUMS.IDR)].map((value) => <button type="button" className="fx-option" key={value} aria-pressed={filter.min === value} onClick={() => setFilter({ min: value })}>{value ? compactMoney(value, currency) : 'Semua'}</button>)}
+          </div>
+          {currencies.length > 1 ? (
+            <>
+              <h3>Mata uang</h3>
+              <div className="fx-options">
+                {currencies.map((code) => <button type="button" className="fx-option" key={code} aria-pressed={code === currency} onClick={() => { if (code !== currency) go(period, { currency: code }) }}>{code}</button>)}
+              </div>
+            </>
+          ) : null}
+        </Sheet>
+      ) : null}
 
       {detail ? (
-        <div className="analytics-drawer-backdrop" onMouseDown={(event: MouseEvent<HTMLDivElement>) => { if (event.target === event.currentTarget) setDetail(null) }}>
-          <aside className="analytics-drawer" role="dialog" aria-modal="true" aria-label="Detail transaksi">
-            <div className="drawer-head"><div><span>Detail transaksi</span><strong>{formatMoney(detail.amount, currency)}</strong></div><button type="button" onClick={() => setDetail(null)} aria-label="Tutup detail"><X size={18}/></button></div>
-            <div className="drawer-body">
-              <div className="drawer-title"><span className="transaction-icon large"><ReceiptText size={20}/></span><div><h3>{cleanLabel(detail.item_description, cleanLabel(detail.merchant, 'Pengeluaran'))}</h3><p>{dateLabel(detail.occurred_on, true)}</p></div></div>
-              <dl className="transaction-details">
-                <div><dt>Kategori</dt><dd>{cleanLabel(detail.category_name, 'Perlu kategori')}{detail.subcategory_name ? ` / ${detail.subcategory_name}` : ''}</dd></div>
-                <div><dt>Merchant</dt><dd>{cleanLabel(detail.merchant, '—')}</dd></div>
-                <div><dt>Pembayaran</dt><dd>{cleanLabel(detail.payment_method, '—')}</dd></div>
-                <div><dt>Dicatat</dt><dd>{recordedDateTime(detail.created_at)}</dd></div>
-                <div><dt>ID</dt><dd className="mono">{detail.id}</dd></div>
-              </dl>
-            </div>
-            <div className="drawer-footer"><Link className="drawer-chat-link" href={`/dashboard/chat?edit=${encodeURIComponent(detail.id)}`}><MessageCircleMore size={17}/> Koreksi lewat Chat</Link></div>
-          </aside>
-        </div>
+        <Sheet
+          title={formatMoney(detail.amount, currency)}
+          onClose={() => setDetail(null)}
+          footer={<Link className="fx-primary" href={`/dashboard/chat?edit=${encodeURIComponent(detail.id)}`}><MessageCircleMore size={18} aria-hidden="true" /> Koreksi lewat Chat</Link>}
+        >
+          <div className="fx-detail-title"><span className="fx-tx-icon"><CategoryIcon name={detail.category} /></span><strong>{title(detail)}</strong></div>
+          <dl className="fx-detail">
+            <div><dt>Tanggal</dt><dd>{fullDate(detail.date)}</dd></div>
+            <div><dt>Kategori</dt><dd>{detail.category === NO_CATEGORY ? 'Belum ada' : detail.category}{detail.subcategory ? ` › ${detail.subcategory}` : ''}</dd></div>
+            <div><dt>Tempat</dt><dd>{detail.merchant || '—'}</dd></div>
+            <div><dt>Pembayaran</dt><dd>{detail.payment}</dd></div>
+            <div><dt>Dicatat</dt><dd>{new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(detail.createdAt))}</dd></div>
+          </dl>
+        </Sheet>
       ) : null}
     </div>
   )

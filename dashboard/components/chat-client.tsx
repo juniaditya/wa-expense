@@ -22,6 +22,25 @@ export type ChatMessage = {
   localUrl?: string
 }
 
+type QuickReply = {
+  label: string
+  value: string
+  tone?: 'default' | 'danger'
+}
+
+function readQuickReplies(payload: Record<string, unknown> | null): QuickReply[] {
+  const raw = payload?.quick_replies
+  if (!Array.isArray(raw)) return []
+
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const value = String((item as Record<string, unknown>).value || '').trim()
+    const label = String((item as Record<string, unknown>).label || '').trim()
+    const tone = (item as Record<string, unknown>).tone === 'danger' ? 'danger' : 'default'
+    return value && label ? [{ value, label, tone } satisfies QuickReply] : []
+  }).slice(0, 8)
+}
+
 export function ChatClient({
   username,
   authUserId,
@@ -90,7 +109,11 @@ export function ChatClient({
           provider: 'web',
           message_type: 'text',
           body: data?.reply || 'Siap dikoreksi.',
-          payload: { channel: 'web', transaction_id: transactionId },
+          payload: {
+            channel: 'web',
+            transaction_id: transactionId,
+            quick_replies: Array.isArray(data?.quickReplies) ? data.quickReplies : [],
+          },
           status: 'sent',
           created_at: new Date().toISOString(),
         }])
@@ -168,7 +191,10 @@ export function ChatClient({
           provider: 'web',
           message_type: 'text',
           body: data?.reply || 'OK',
-          payload: { channel: 'web' },
+          payload: {
+            channel: 'web',
+            quick_replies: Array.isArray(data?.quickReplies) ? data.quickReplies : [],
+          },
           status: 'sent',
           created_at: new Date().toISOString(),
         },
@@ -197,6 +223,14 @@ export function ChatClient({
     if (!value || busy) return
     setText('')
     await invoke({ type: 'text', text: value }, localMessage('text', value))
+  }
+
+  async function sendQuickReply(reply: QuickReply) {
+    if (busy) return
+    await invoke(
+      { type: 'text', text: reply.value },
+      localMessage('text', reply.label),
+    )
   }
 
   async function uploadAndSend(file: File, type: 'image' | 'audio') {
@@ -304,9 +338,12 @@ export function ChatClient({
 
       <div className="chat-scroll">
         <div className="chat-day">Percakapan keuangan</div>
-        {messages.map((m) => {
+        {messages.map((m, messageIndex) => {
           const mine = m.direction === 'inbound'
           const channel = m.provider === 'fonnte' ? 'WhatsApp' : 'Web'
+          const isLatest = messageIndex === messages.length - 1
+          const quickReplies = !mine && isLatest ? readQuickReplies(m.payload) : []
+
           return (
             <div className={`chat-row ${mine ? 'mine' : 'bot'}`} key={m.id}>
               <div className={`chat-bubble ${mine ? 'mine' : 'bot'}`}>
@@ -315,6 +352,24 @@ export function ChatClient({
                 {m.message_type === 'audio' && typeof m.payload?.transcription === 'string' && m.payload.transcription ? (
                   <div className="chat-transcript">“{m.payload.transcription}”</div>
                 ) : null}
+
+                {quickReplies.length ? (
+                  <div className="chat-quick-replies" aria-label="Pilihan balasan cepat">
+                    {quickReplies.map((reply) => (
+                      <button
+                        key={`${m.id}-${reply.value}`}
+                        type="button"
+                        className={`chat-quick-reply ${reply.tone === 'danger' ? 'danger' : ''}`}
+                        disabled={busy}
+                        onClick={() => void sendQuickReply(reply)}
+                        aria-label={`Balas ${reply.label}`}
+                      >
+                        {reply.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
                 <div className="chat-meta">
                   <span>{channel}</span>
                   <span>{new Date(m.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}</span>
