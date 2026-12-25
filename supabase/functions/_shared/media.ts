@@ -1,4 +1,5 @@
 import type { AdminClient } from './supabase.ts'
+import type { ReceiptRecord } from './assistant.ts'
 import type { CurrencyCode } from './types.ts'
 import { APP } from './config.ts'
 
@@ -221,7 +222,7 @@ export async function readReceiptImage(
     today: string
     contextText?: string | null
   },
-): Promise<{ engineText: string; extracted: Record<string, unknown> }> {
+): Promise<{ record: ReceiptRecord; extracted: Record<string, unknown> }> {
   const started = Date.now()
   const model = APP.visionModel()
   try {
@@ -291,11 +292,6 @@ Format:
       ? String(extracted.occurred_on)
       : args.today
 
-    const amountText = currency === 'JPY' ? `${total} yen` : `Rp${total}`
-    const engineText = [merchant || summary || 'Belanja', amountText, payment, `tanggal ${date}`]
-      .filter(Boolean)
-      .join(' ')
-
     await logUsage(supabase, {
       accountId: args.accountId,
       messageLogId: args.messageLogId,
@@ -307,7 +303,10 @@ Format:
       outputTokens: outer?.usage?.completion_tokens ?? null,
     })
 
-    return { engineText, extracted }
+    return {
+      record: { amount: total, currency, merchant: merchant || null, item: summary || (merchant ? null : 'Belanja'), payment: payment || null, date },
+      extracted,
+    }
   } catch (error) {
     await logUsage(supabase, {
       accountId: args.accountId,

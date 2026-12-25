@@ -1,61 +1,12 @@
 import { createAdminClient } from '../_shared/supabase.ts'
 import { findAccountContextByAuthUserId } from '../_shared/account.ts'
-import { handleKnownCommands } from '../_shared/commands.ts'
-import { processTransactionMessage } from '../_shared/transaction.ts'
-import { normalizeRuleText } from '../_shared/normalize.ts'
-import { hasAmountLikeToken } from '../_shared/amount.ts'
+import { type ReceiptRecord, respond, respondReceipt, selectTransaction } from '../_shared/assistant.ts'
+import type { QuickReply } from '../_shared/plan-types.ts'
 import { todayYmd } from '../_shared/date.ts'
 import { readReceiptImage, transcribeVoice } from '../_shared/media.ts'
 import { APP } from '../_shared/config.ts'
-import { prepareCorrectionFromDashboard } from '../_shared/corrections.ts'
-import { formatNominalMissing, formatProcessingFailure } from '../_shared/response-formatters.ts'
+import { formatProcessingFailure } from '../_shared/response-formatters.ts'
 import { deleteBudgetFromDashboard, setBudgetFromDashboard } from '../_shared/budgets.ts'
-
-
-// WA Expense v1.12: contextual quick replies.
-// The bot still sends plain-text numbered options to WhatsApp. Web Chat receives
-// the same reply plus structured quick-reply metadata so the UI can render buttons.
-type QuickReply = {
-  label: string
-  value: string
-  tone?: 'default' | 'danger'
-}
-
-function quickRepliesFromReply(reply: string): QuickReply[] {
-  const result: QuickReply[] = []
-  const seen = new Set<string>()
-
-  const add = (label: string, value: string, tone: QuickReply['tone'] = 'default') => {
-    const cleanValue = String(value || '').trim()
-    const cleanLabel = String(label || '').replace(/\*/g, '').trim()
-    if (!cleanValue || !cleanLabel || seen.has(cleanValue.toLowerCase())) return
-    seen.add(cleanValue.toLowerCase())
-    result.push({
-      label: cleanLabel.slice(0, 72),
-      value: cleanValue,
-      tone,
-    })
-  }
-
-  for (const rawLine of String(reply || '').split(/\r?\n/)) {
-    const line = rawLine.replace(/\*/g, '').trim()
-    const numbered = line.match(/^(\d{1,2})\s*(?:·|\.|\)|-)\s*(.+)$/)
-    if (!numbered) continue
-    const label = numbered[2].trim()
-    add(label, numbered[1], /\bhapus\b|\bdelete\b/i.test(label) ? 'danger' : 'default')
-  }
-
-  if (/\*?SEMUA\*?/i.test(reply)) add('Semua', 'SEMUA', 'danger')
-  if (/\*?BATAL\*?/i.test(reply)) add('Batal', 'BATAL')
-
-  if (!result.length && /^✅\s+\*(?:Tercatat|\d+\s+transaksi\s+tercatat)\*/im.test(reply)) {
-    add('Batalkan terakhir', 'undo')
-    add('Koreksi terakhir', 'edit terakhir')
-    add('Lihat hari ini', 'pengeluaran hari ini')
-  }
-
-  return result.slice(0, 8)
-}
 
 const WEB_RATE_LIMIT_PER_MINUTE = 30
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -125,13 +76,6 @@ function readableError(error: unknown) {
     if (parts.length) return parts.join(' | ')
   }
   return String(error)
-}
-
-function structuredDump(message: string) {
-  const text = String(message || '').trim()
-  const lines = text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
-  const tableLines = lines.filter((x) => x.startsWith('|') && x.endsWith('|')).length
-  return text.includes('```') || tableLines >= 2 || (text.length >= 250 && (text.match(/\|/g) || []).length >= 6)
 }
 
 async function insertOutbound(
@@ -238,6 +182,7 @@ Deno.serve(async (req) => {
 
     let engineText = text
     let extracted: Record<string, unknown> | null = null
+    let receipt: ReceiptRecord | null = null
 
     if (type === 'audio') {
       const { data: media, error: mediaError } = await supabase.storage.from('chat-media').download(storagePath)
@@ -264,7 +209,7 @@ Deno.serve(async (req) => {
         activeCurrency: account.activeCurrency,
         today: todayYmd(account.account.timezone),
       })
-      engineText = vision.engineText
+      receipt = vision.record
       extracted = vision.extracted
       await supabase.from('message_logs').update({
         body: text || String((extracted as any)?.merchant || 'Foto struk'),
@@ -272,41 +217,17 @@ Deno.serve(async (req) => {
       }).eq('id', inboundId)
     }
 
-    let reply = ''
-    if (type === 'select_transaction') {
-      reply = await prepareCorrectionFromDashboard(supabase, account, transactionId)
-    } else if (type === 'set_budget') {
-      reply = await setBudgetFromDashboard(supabase, account, body)
-    } else if (type === 'delete_budget') {
-      reply = await deleteBudgetFromDashboard(supabase, account, body)
-    } else {
-      const command = await handleKnownCommands(supabase, {
-        account,
-        message: engineText,
-        messageLogId: inboundId,
-      })
+    const request = { account, message: engineText || 'Foto struk', messageLogId: inboundId, web: true }
+    const { reply, quickReplies } = type === 'select_transaction'
+      ? await selectTransaction(supabase, account, transactionId)
+      : type === 'set_budget'
+        ? { reply: await setBudgetFromDashboard(supabase, account, body), quickReplies: [] as QuickReply[] }
+        : type === 'delete_budget'
+          ? { reply: await deleteBudgetFromDashboard(supabase, account, body), quickReplies: [] as QuickReply[] }
+          : receipt
+            ? await respondReceipt(supabase, request, receipt)
+            : await respond(supabase, request)
 
-      if (command.handled) {
-        reply = command.reply || 'OK'
-      } else if (structuredDump(engineText)) {
-      reply = 'Pesan terlihat seperti tabel, log, atau potongan kode sehingga tidak saya catat sebagai pengeluaran.'
-    } else {
-      const normalized = normalizeRuleText(engineText)
-      const looksTransactional = hasAmountLikeToken(engineText) || /\b(?:beli|bayar|habis|makan|belanja|transfer)\b/.test(normalized)
-      if (!looksTransactional) {
-        reply = 'Saya belum membaca itu sebagai pengeluaran. Contoh: "sate 15k", atau kirim foto struk / voice note.'
-      } else {
-        const result = await processTransactionMessage(supabase, {
-          account,
-          message: engineText,
-          messageLogId: inboundId,
-        })
-        reply = result.reply
-      }
-    }
-    }
-
-    const quickReplies = quickRepliesFromReply(reply)
     await insertOutbound(supabase, { accountId, phoneE164, inboundId, reply, quickReplies })
     await supabase.from('message_logs').update({ status: 'processed', processed_at: new Date().toISOString() }).eq('id', inboundId)
 
@@ -325,9 +246,7 @@ Deno.serve(async (req) => {
     })
   } catch (error) {
     const message = readableError(error)
-    const userReply = /Nominal transaksi tidak dapat dibaca/i.test(message)
-      ? formatNominalMissing()
-      : formatProcessingFailure()
+    const userReply = formatProcessingFailure()
 
     console.error(JSON.stringify({ level: 'error', message: 'web-chat failed', requestId, accountId: accountId || null, error: message, durationMs: Date.now() - started }))
     if (inboundId) {
