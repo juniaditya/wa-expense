@@ -131,18 +131,17 @@ export function parseNaturalDate(
   )
   if (monthName) {
     const [currentYear] = today.split('-').map(Number)
-    const value = toYmd(
-      monthName[3] ? Number(monthName[3]) : currentYear,
-      MONTHS[monthName[2]],
-      Number(monthName[1]),
-    )
+    const at = (year: number) => toYmd(year, MONTHS[monthName[2]], Number(monthName[1]))
+    // Tanpa tahun dan belum terjadi: yang dimaksud tahun lalu ("31 desember" yang ditulis bulan Januari).
+    const value = monthName[3] ? at(Number(monthName[3])) : at(currentYear) > today ? at(currentYear - 1) : at(currentYear)
     if (value) return { occurredOn: value, matchedText: monthName[0] }
   }
 
   const twoPart = text.match(/(?:tanggal\s+)?(\d{1,2})[\/-](\d{1,2})\b/)
   if (twoPart) {
     const [year] = today.split('-').map(Number)
-    const value = toYmd(year, Number(twoPart[2]), Number(twoPart[1]))
+    const at = (y: number) => toYmd(y, Number(twoPart[2]), Number(twoPart[1]))
+    const value = at(year) > today ? at(year - 1) : at(year)
     if (value) return { occurredOn: value, matchedText: twoPart[0] }
   }
 
@@ -154,6 +153,14 @@ export function parseNaturalDate(
     }
   }
 
+  // "minggu lalu" berarti pekan lalu, jadi hari Minggu harus ditulis "hari minggu".
+  const weekday = text.match(/\b(?:hari\s+(senin|selasa|rabu|kamis|jumat|jum at|sabtu|minggu)(?:\s+(?:kemarin|lalu))?|(senin|selasa|rabu|kamis|jumat|jum at|sabtu)\s+(?:kemarin|lalu))\b/)
+  if (weekday) {
+    const target = ['minggu', 'senin', 'selasa', 'rabu', 'kamis', 'jumat', 'sabtu'].indexOf((weekday[1] || weekday[2]).replace('jum at', 'jumat'))
+    const current = new Date(`${today}T00:00:00Z`).getUTCDay()
+    return { occurredOn: shiftYmd(today, -(((current - target + 6) % 7) + 1)), matchedText: weekday[0] }
+  }
+
   if (/\bkemarin\b/.test(text)) {
     return { occurredOn: shiftYmd(today, -1), matchedText: 'kemarin' }
   }
@@ -161,7 +168,9 @@ export function parseNaturalDate(
   const tanggalOnly = text.match(/\btanggal\s+(\d{1,2})\b/)
   if (tanggalOnly) {
     const [year, month] = today.split('-').map(Number)
-    const value = toYmd(year, month, Number(tanggalOnly[1]))
+    const day = Number(tanggalOnly[1])
+    const current = toYmd(year, month, day)
+    const value = current > today ? toYmd(month === 1 ? year - 1 : year, month === 1 ? 12 : month - 1, day) : current
     if (value) return { occurredOn: value, matchedText: tanggalOnly[0] }
   }
 

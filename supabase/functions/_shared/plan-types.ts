@@ -1,0 +1,128 @@
+import type { Classification, CurrencyCode } from './types.ts'
+
+export const MAX_AMOUNT = 1_000_000_000_000
+
+/** Kriteria pencarian transaksi. Dipakai laporan, koreksi, dan hapus. */
+export type Find = {
+  id?: string
+  text?: string | null
+  category?: string | null
+  sub?: string | null
+  payment?: string | null
+  currency?: CurrencyCode | null
+  amount?: number | null
+  from?: string | null
+  to?: string | null
+  last?: boolean
+  selected?: boolean
+  all?: boolean
+}
+
+export type Fields = {
+  amount?: number
+  currency?: CurrencyCode
+  item?: string
+  merchant?: string
+  payment?: string
+  date?: string
+  category?: string
+  sub?: string
+}
+
+export type ReportMetric =
+  | 'total' | 'count' | 'list' | 'largest' | 'top_categories' | 'top_merchants' | 'recent' | 'average' | 'compare'
+
+export type ReportQuery = {
+  metric: ReportMetric
+  from: string
+  to: string
+  vs_from?: string | null
+  vs_to?: string | null
+  find: Find
+  limit: number
+  sort: 'time_desc' | 'time_asc' | 'amount_desc' | 'amount_asc'
+}
+
+type BudgetScope = { category: string; sub?: string | null; month: string; currency?: CurrencyCode | null }
+
+/** Hasil pemahaman pesan. Belum ada yang dijalankan pada tahap ini. */
+export type Action =
+  | ({ do: 'record'; amount: number } & Omit<Fields, 'amount'> & { known?: Classification })
+  | ({ do: 'amend'; n: number } & Fields)
+  | { do: 'drop'; n: number }
+  | { do: 'edit'; find: Find; set: Fields }
+  | { do: 'delete'; find: Find }
+  | ({ do: 'budget_set'; amount: number | null; mode: 'set' | 'add' | 'subtract'; repeat: boolean | null } & BudgetScope)
+  | ({ do: 'budget_delete' } & BudgetScope)
+  | ({ do: 'budget_view' } & BudgetScope)
+  | { do: 'currency'; currency: CurrencyCode }
+  | { do: 'report'; query: ReportQuery }
+  | { do: 'insight' }
+  | { do: 'unsupported'; what: 'income' | 'reminder' | 'recurring' | 'export' | 'other' }
+  | { do: 'ask'; question: string }
+  | { do: 'chat'; kind: 'greeting' | 'thanks' | 'other' }
+
+export type Ref = { id: string; name: string }
+
+export type Row = {
+  id: string
+  label: string
+  amount: number
+  currency: CurrencyCode
+  date: string
+  payment: string | null
+  category: string | null
+  merchant: string | null
+  item: string | null
+}
+
+/** Perubahan yang sudah pasti dan menunggu persetujuan. Inilah yang ditampilkan dan yang disimpan. */
+export type PlanItem = { key: string } & (
+  | {
+    kind: 'record'
+    logId: string
+    index: number
+    raw: string
+    amount: number
+    currency: CurrencyCode
+    item: string | null
+    merchant: string | null
+    payment: string | null
+    date: string
+    category: Ref | null
+    sub: Ref | null
+    source: Classification['source']
+    confidence: number | null
+    provider: string | null
+    model: string | null
+  }
+  | { kind: 'edit'; rows: Row[]; set: Omit<Fields, 'category' | 'sub'> & { category?: Ref; sub?: Ref | null } }
+  | { kind: 'delete'; rows: Row[] }
+  | {
+    kind: 'budget_set'
+    category: Ref | null
+    sub: Ref | null
+    start: string
+    currency: CurrencyCode
+    before: number | null
+    amount: number
+    repeat: boolean | null
+  }
+  | { kind: 'budget_delete'; budgets: Array<{ id: string; label: string; amount: number; currency: CurrencyCode }>; start: string }
+  | { kind: 'currency'; currency: CurrencyCode }
+)
+
+export type PlanState = {
+  rev?: string
+  plan?: { at: number; items: PlanItem[] }
+  /** Beberapa transaksi cocok; menunggu pengguna memilih. */
+  select?: { at: number; rows: Row[]; set: Extract<PlanItem, { kind: 'edit' }>['set'] | null }
+  /** Transaksi yang dipilih dari halaman Analitik. */
+  target?: { at: number; row: Row }
+  report?: { at: number; query: ReportQuery }
+  /** Transaksi dari penyimpanan terakhir, untuk "undo" dan "yang tadi". */
+  batch?: string[]
+}
+
+export type QuickReply = { label: string; value: string; tone?: 'default' | 'primary' | 'danger' }
+export type Reply = { reply: string; quickReplies: QuickReply[] }

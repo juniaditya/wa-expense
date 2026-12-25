@@ -1,19 +1,13 @@
 import type { AdminClient } from './supabase.ts'
 import type { AccountContext, FonntePayload } from './types.ts'
 import { findAccountContextByPhone, registerAccount, consumePhoneLinkCode } from './account.ts'
-import { normalizeRuleText } from './normalize.ts'
 import { attachMessageToAccount, replyAndLog, updateMessageStatus } from './messages.ts'
-import { handleKnownCommands } from './commands.ts'
-import { processTransactionMessage } from './transaction.ts'
-import { hasAmountLikeToken } from './amount.ts'
+import { respond, respondReceipt } from './assistant.ts'
 import { todayYmd } from './date.ts'
 import {
   formatAccountCreated,
-  formatNominalMissing,
   formatPhoneLinked,
   formatProcessingFailure,
-  formatStructuredInputRejected,
-  formatUnknownInput,
   formatUnregistered,
 } from './response-formatters.ts'
 import { downloadRemoteMedia, readReceiptImage, transcribeVoice } from './media.ts'
@@ -47,28 +41,6 @@ function readableError(error: unknown): string {
 function registrationUsername(message: string): string | null {
   const match = message.trim().match(/^daftar(?:\s+(.+))?$/i)
   return match ? String(match[1] || '').trim() || null : null
-}
-
-function looksLikeStructuredDump(message: string): boolean {
-  const text = String(message || '').trim()
-  if (!text) return false
-
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-
-  const markdownTableLines = lines.filter(
-    (line) => line.startsWith('|') && line.endsWith('|'),
-  ).length
-
-  const pipeCount = (text.match(/\|/g) || []).length
-
-  return (
-    text.includes('```') ||
-    markdownTableLines >= 2 ||
-    (text.length >= 250 && pipeCount >= 6)
-  )
 }
 
 function linkCodeFromMessage(message: string): string | null {
@@ -130,36 +102,6 @@ async function mergeInboundPayload(
     .update(update)
     .eq('id', messageLogId)
   if (updateError) throw updateError
-}
-
-async function processResolvedText(
-  supabase: AdminClient,
-  account: AccountContext,
-  messageLogId: string,
-  message: string,
-): Promise<string> {
-  const command = await handleKnownCommands(supabase, {
-    account,
-    message,
-    messageLogId,
-  })
-  if (command.handled) return command.reply || 'OK'
-
-  if (looksLikeStructuredDump(message)) return formatStructuredInputRejected()
-
-  const normalized = normalizeRuleText(message)
-  const looksTransactional =
-    hasAmountLikeToken(message) ||
-    /\b(?:beli|bayar|habis|makan|belanja|transfer|jajan|kopi|bensin)\b/.test(normalized)
-
-  if (!looksTransactional) return formatUnknownInput()
-
-  const result = await processTransactionMessage(supabase, {
-    account,
-    message,
-    messageLogId,
-  })
-  return result.reply
 }
 
 async function persistWhatsappMedia(
@@ -313,12 +255,12 @@ async function processWhatsappMedia(
         transcript,
       )
 
-      return await processResolvedText(
-        supabase,
-        args.account,
-        args.messageLogId,
-        transcript,
-      )
+      return (await respond(supabase, {
+        account: args.account,
+        message: transcript,
+        messageLogId: args.messageLogId,
+        web: false,
+      })).reply
     }
 
     let imageUrl = remoteUrl
@@ -347,11 +289,12 @@ async function processWhatsappMedia(
       args.message.trim() || String(vision.extracted?.merchant || 'Foto struk'),
     )
 
-    const result = await processTransactionMessage(supabase, {
+    const result = await respondReceipt(supabase, {
       account: args.account,
-      message: vision.engineText,
+      message: args.message.trim() || 'Foto struk',
       messageLogId: args.messageLogId,
-    })
+      web: false,
+    }, vision.record)
     return result.reply
   } catch (error) {
     console.error('WhatsApp media processing failed:', {
@@ -484,55 +427,11 @@ export async function processInboundMessage(
       return
     }
 
-    const command = await handleKnownCommands(supabase, {
+    const result = await respond(supabase, {
       account,
       message: args.message,
       messageLogId: args.messageLogId,
-    })
-
-    if (command.handled) {
-      await replyAndLog(supabase, {
-        accountId: account.account.id,
-        phoneE164: args.phoneE164,
-        inboundMessageLogId: args.messageLogId,
-        inboxId,
-        message: command.reply || 'OK',
-      })
-      await updateMessageStatus(supabase, args.messageLogId, 'processed')
-      return
-    }
-
-    if (looksLikeStructuredDump(args.message)) {
-      await replyAndLog(supabase, {
-        accountId: account.account.id,
-        phoneE164: args.phoneE164,
-        inboundMessageLogId: args.messageLogId,
-        inboxId,
-        message: formatStructuredInputRejected(),
-      })
-      await updateMessageStatus(supabase, args.messageLogId, 'processed')
-      return
-    }
-
-    const normalized = normalizeRuleText(args.message)
-    const looksTransactional = hasAmountLikeToken(args.message) || /\b(?:beli|bayar|habis|makan|belanja|transfer)\b/.test(normalized)
-
-    if (!looksTransactional) {
-      await replyAndLog(supabase, {
-        accountId: account.account.id,
-        phoneE164: args.phoneE164,
-        inboundMessageLogId: args.messageLogId,
-        inboxId,
-        message: formatUnknownInput(),
-      })
-      await updateMessageStatus(supabase, args.messageLogId, 'processed')
-      return
-    }
-
-    const result = await processTransactionMessage(supabase, {
-      account,
-      message: args.message,
-      messageLogId: args.messageLogId,
+      web: false,
     })
 
     await replyAndLog(supabase, {
@@ -549,9 +448,7 @@ export async function processInboundMessage(
     const message = readableError(error)
     await updateMessageStatus(supabase, args.messageLogId, 'failed', { error_text: message })
 
-    const userReply = /Nominal transaksi tidak dapat dibaca/i.test(message)
-      ? formatNominalMissing()
-      : formatProcessingFailure()
+    const userReply = formatProcessingFailure()
 
     try {
       await replyAndLog(supabase, {

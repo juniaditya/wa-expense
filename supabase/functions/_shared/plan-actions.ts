@@ -1,0 +1,587 @@
+import { knownPaymentFromText } from './payment.ts'
+import type { AdminClient } from './supabase.ts'
+import type { AccountContext, CategoryRecord, Classification, CurrencyCode, ParsedDraft } from './types.ts'
+import { type Action, type Fields, type Find, MAX_AMOUNT, type PlanItem, type PlanState, type ReportMetric, type ReportQuery, type Row } from './plan-types.ts'
+import { setActiveCurrency } from './account.ts'
+import { type BudgetMatch, budgetRowLabel, findBudget, loadBudgets, monthRange, saveMonthlyBudget, viewBudgets } from './budgets.ts'
+import { classifyDeterministically, learnKeywordRule, learnMerchantRule } from './classifier.ts'
+import { classifyDraftsWithAi } from './ai.ts'
+import { AI } from './config.ts'
+import { dateRange, todayYmd } from './date.ts'
+import { generateInsights } from './insights.ts'
+import { normalizeRuleText, titleCaseSimple } from './normalize.ts'
+import { runReport } from './reports.ts'
+import { fresh } from './plan-state.ts'
+import { findCategory, findTransactions, namesSub, toRow } from './transactions-find.ts'
+import { describeItem } from './plan-format.ts'
+
+const MAX_ROWS = 500
+const CHUNK = 100
+
+// ---------------------------------------------------------------- validasi
+
+// deno-lint-ignore no-explicit-any
+type Raw = Record<string, any>
+
+const text = (value: unknown, max = 80) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined
+const oneOf = <T extends string>(value: unknown, options: readonly T[]) => options.includes(value as T) ? value as T : undefined
+const currencyOf = (value: unknown) => oneOf<CurrencyCode>(value, ['IDR', 'JPY'])
+
+function amountOf(value: unknown) {
+  const amount = typeof value === 'number' ? Math.round(value) : NaN
+  return amount > 0 && amount <= MAX_AMOUNT ? amount : undefined
+}
+
+function dateOf(value: unknown) {
+  const ymd = text(value, 10)
+  if (!ymd || !/^20\d{2}-\d{2}-\d{2}$/.test(ymd)) return undefined
+  const date = new Date(`${ymd}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(ymd) ? ymd : undefined
+}
+
+function compact<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T
+}
+
+/** "gopay", "Gopay", dan "GoPay" harus tersimpan dengan satu ejaan. */
+function paymentOf(value: unknown): string | undefined {
+  const raw = text(value, 40)
+  return raw && (knownPaymentFromText(raw) || raw)
+}
+
+const fieldsOf = (raw: Raw): Fields => compact({
+  amount: amountOf(raw.amount),
+  currency: currencyOf(raw.currency),
+  item: text(raw.item),
+  merchant: text(raw.merchant),
+  payment: paymentOf(raw.payment),
+  date: dateOf(raw.date),
+  category: text(raw.category),
+  sub: text(raw.sub),
+})
+
+function findOf(value: unknown): Find {
+  const raw = (value && typeof value === 'object' ? value : {}) as Raw
+  let from = dateOf(raw.from)
+  let to = dateOf(raw.to)
+  if (from && to && from > to) [from, to] = [to, from]
+  return compact({
+    text: text(raw.text),
+    category: text(raw.category),
+    sub: text(raw.sub),
+    payment: paymentOf(raw.payment),
+    currency: currencyOf(raw.currency),
+    amount: amountOf(raw.amount),
+    from: from || to,
+    to: to || from,
+    last: raw.last === true || undefined,
+    selected: raw.selected === true || undefined,
+    all: raw.all === true || undefined,
+  })
+}
+
+const METRICS: ReportMetric[] = ['total', 'count', 'list', 'largest', 'top_categories', 'top_merchants', 'recent', 'average', 'compare']
+
+export function reportOf(raw: Raw, zone: string): ReportQuery {
+  const month = dateRange('month', zone)
+  let from = dateOf(raw.from) || dateOf(raw.to) || month.start
+  let to = dateOf(raw.to) || dateOf(raw.from) || month.end
+  if (from > to) [from, to] = [to, from]
+  let vsFrom = dateOf(raw.vs_from)
+  let vsTo = dateOf(raw.vs_to)
+  if (vsFrom && vsTo && vsFrom > vsTo) [vsFrom, vsTo] = [vsTo, vsFrom]
+  let metric = oneOf(raw.metric, METRICS) || 'total'
+  if (metric === 'compare' && !(vsFrom && vsTo)) metric = 'total'
+  const { text: words, category, sub, payment, currency } = findOf(raw.find)
+  return {
+    metric, from, to,
+    ...(metric === 'compare' ? { vs_from: vsFrom, vs_to: vsTo } : {}),
+    find: compact({ text: words, category, sub, payment, currency }),
+    limit: Math.min(Math.max(Math.round(Number(raw.limit)) || 20, 1), 20),
+    sort: oneOf(raw.sort, ['time_desc', 'time_asc', 'amount_desc', 'amount_asc'] as const) || 'time_desc',
+  }
+}
+
+/** Keluaran AI tidak pernah dipercaya: hanya bentuk dan nilai yang sah yang diteruskan. */
+export function parseActions(raws: unknown[], zone: string): Action[] {
+  const thisMonth = todayYmd(zone).slice(0, 7)
+  return raws.slice(0, 40).flatMap((value): Action[] => {
+    if (!value || typeof value !== 'object') return []
+    const raw = value as Raw
+    const n = Number.isInteger(raw.n) && raw.n > 0 ? raw.n as number : 0
+    const scope = {
+      category: text(raw.category) || '',
+      sub: text(raw.sub),
+      month: /^20\d{2}-(?:0[1-9]|1[0-2])$/.test(String(raw.month || '')) ? String(raw.month) : thisMonth,
+      currency: currencyOf(raw.currency),
+    }
+    switch (raw.do) {
+      case 'record': {
+        const fields = fieldsOf(raw)
+        const name = fields.merchant || fields.item
+        return fields.amount
+          ? [{ do: 'record', ...fields, amount: fields.amount }]
+          : [{ do: 'ask', question: `Berapa nominal${name ? ` untuk ${name}` : 'nya'}?` }]
+      }
+      case 'amend': return n ? [{ do: 'amend', n, ...fieldsOf(raw) }] : []
+      case 'drop': return n ? [{ do: 'drop', n }] : []
+      case 'edit': return [{ do: 'edit', find: findOf(raw.find), set: fieldsOf((raw.set || {}) as Raw) }]
+      case 'delete': return [{ do: 'delete', find: findOf(raw.find) }]
+      case 'budget_set': return [{
+        do: 'budget_set', ...scope,
+        amount: amountOf(raw.amount) ?? null,
+        mode: oneOf(raw.mode, ['set', 'add', 'subtract'] as const) || 'set',
+        repeat: typeof raw.repeat === 'boolean' ? raw.repeat : null,
+      }]
+      case 'budget_delete': return [{ do: 'budget_delete', ...scope }]
+      case 'budget_view': return [{ do: 'budget_view', ...scope }]
+      case 'currency': return scope.currency ? [{ do: 'currency', currency: scope.currency }] : [{ do: 'ask', question: 'Mata uang yang didukung hanya IDR dan JPY. Pakai yang mana?' }]
+      case 'report': return [{ do: 'report', query: reportOf(raw, zone) }]
+      case 'insight': return [{ do: 'insight' }]
+      case 'unsupported': return [{ do: 'unsupported', what: oneOf(raw.what, ['income', 'reminder', 'recurring', 'export', 'other'] as const) || 'other' }]
+      case 'ask': return [{ do: 'ask', question: text(raw.question, 300) || 'Bisa diperjelas maksudnya?' }]
+      case 'chat': return [{ do: 'chat', kind: oneOf(raw.kind, ['greeting', 'thanks', 'other'] as const) || 'other' }]
+      default: return []
+    }
+  })
+}
+
+// ---------------------------------------------------------------- dari maksud menjadi rencana pasti
+
+export type Resolved = {
+  items: PlanItem[]
+  amends: Array<{ key: string; fields: Fields }>
+  drops: string[]
+  answers: string[]
+  select?: PlanState['select']
+  target?: PlanState['target']
+  report?: PlanState['report']
+}
+
+type Context = {
+  account: AccountContext
+  categories: CategoryRecord[]
+  state: PlanState
+  message: string
+  messageLogId: string
+  source: Classification['source']
+  provider: string | null
+  model: string | null
+}
+
+const UNSUPPORTED: Record<Extract<Action, { do: 'unsupported' }>['what'], string> = {
+  income: '💡 Ini terlihat seperti *uang masuk*. Saya baru bisa mencatat pengeluaran, jadi tidak saya catat.',
+  reminder: '💡 *Pengingat* belum tersedia, jadi belum ada yang dijadwalkan.',
+  recurring: '💡 *Catat otomatis tiap bulan* belum tersedia. Untuk mencatat bulan ini saja, tulis tanpa *tiap bulan*, misalnya *netflix 54rb*.',
+  export: '💡 *Kirim file atau Excel* belum tersedia. Riwayat lengkap ada di halaman Transaksi pada dashboard.',
+  other: '💡 Yang itu belum bisa saya lakukan. Ketik *MENU* untuk melihat yang bisa.',
+}
+const CHAT: Record<Extract<Action, { do: 'chat' }>['kind'], string> = {
+  greeting: '👋 Halo! Tulis pengeluaranmu, misalnya *kopi 18k*, atau tanya *bulan ini habis berapa*.',
+  thanks: '👍 Sama-sama!',
+  other: '💬 Saya bisa bantu catat, cari, ubah, dan rangkum pengeluaran. Ketik *MENU* untuk contohnya.',
+}
+
+const ref = (c: CategoryRecord | null) => c ? { id: c.id, name: c.name } : null
+const asMatch = (scope: ReturnType<typeof findCategory>): BudgetMatch => ({ category: scope.category, subcategory: scope.sub })
+
+function draftOf(fields: Fields & { amount: number }, account: AccountContext, raw: string): ParsedDraft {
+  return {
+    raw,
+    amount: fields.amount,
+    currency_code: fields.currency || account.activeCurrency,
+    payment_method: fields.payment || null,
+    occurred_on: fields.date || todayYmd(account.account.timezone),
+    merchant: fields.merchant || null,
+    item_description: fields.item ? titleCaseSimple(fields.item) : null,
+    descriptionText: normalizeRuleText(`${fields.merchant || ''} ${fields.item || ''}`),
+  }
+}
+
+async function resolveRecords(supabase: AdminClient, ctx: Context, actions: Array<Extract<Action, { do: 'record' }>>): Promise<PlanItem[]> {
+  const drafts = actions.map((action) => draftOf(action, ctx.account, ctx.message))
+  const rules = await Promise.all(drafts.map((draft) =>
+    classifyDeterministically(supabase, { accountId: ctx.account.account.id, draft, categories: ctx.categories })))
+
+  const bySlug = (slug: string | null | undefined) => slug ? ctx.categories.find((c) => c.slug === slug) || null : null
+  const items = actions.map((action, index) => {
+    const draft = drafts[index]
+    const rule = rules[index]
+    const scope = findCategory(ctx.categories, action.category, action.sub)
+    // Kebiasaan yang pernah dikoreksi pengguna menang, kecuali pesan ini menyebut kategorinya.
+    const useRule = rule && (!scope.category || (rule.source === 'user_rule' && !/\bkategori\b/i.test(ctx.message)))
+    const category = useRule ? ctx.categories.find((c) => c.id === rule.category_id) || null : scope.category
+    const sub = useRule ? ctx.categories.find((c) => c.id === rule.subcategory_id) || null : scope.sub
+    return {
+      key: `${ctx.messageLogId}:${index}`,
+      kind: 'record' as const,
+      logId: ctx.messageLogId,
+      index,
+      raw: ctx.message,
+      amount: draft.amount,
+      currency: draft.currency_code,
+      merchant: draft.merchant || (useRule ? rule.merchant : null),
+      item: useRule && !draft.merchant ? rule.item_description : draft.item_description,
+      payment: draft.payment_method,
+      date: draft.occurred_on,
+      category: ref(category),
+      sub: ref(sub),
+      source: useRule ? rule.source : category ? ctx.source : 'unknown' as const,
+      confidence: useRule ? rule.confidence : null,
+      provider: useRule ? null : ctx.provider,
+      model: useRule ? null : ctx.model,
+    }
+  })
+
+  const unknown = items.flatMap((item, index) => item.category ? [] : [index])
+  if (unknown.length && AI.enabled()) {
+    try {
+      const ai = await classifyDraftsWithAi(supabase, {
+        accountId: ctx.account.account.id, messageLogId: ctx.messageLogId, categories: ctx.categories, drafts: unknown.map((i) => drafts[i]),
+      })
+      for (const guess of ai.items) {
+        const item = items[unknown[Number(guess.index)]]
+        const category = bySlug(guess.category_slug)
+        if (!item || !category || category.parent_id) continue
+        const sub = bySlug(guess.subcategory_slug)
+        const confidence = Number(guess.confidence)
+        Object.assign(item, {
+          category: ref(category),
+          sub: sub?.parent_id === category.id ? ref(sub) : null,
+          merchant: item.merchant || text(guess.merchant) || null,
+          item: guess.merchant ? text(guess.item_description) || null : item.item,
+          source: ai.provider === AI.primary()?.name ? 'ai_primary' : 'ai_fallback',
+          confidence: confidence >= 0 && confidence <= 1 ? confidence : null,
+          provider: ai.provider,
+          model: ai.model,
+        })
+      }
+    } catch (error) {
+      console.error('AI classification failed:', error)
+    }
+  }
+  return items
+}
+
+async function resolveRows(supabase: AdminClient, ctx: Context, find: Find, verb: 'edit' | 'delete'): Promise<{ rows: Row[]; exact: boolean }> {
+  const { account, categories, state } = ctx
+  if (find.selected && fresh(state.target?.at)) return { rows: [state.target!.row], exact: true }
+
+  const criteria = Boolean(find.text || find.category || find.sub || find.payment || find.amount || find.from)
+  if (!criteria) {
+    if (find.all) return { rows: [], exact: false } // "hapus semua" tanpa batas tidak pernah ditebak
+    if (!find.last && verb === 'delete') return { rows: [], exact: false }
+    return { rows: await lastRows(supabase, ctx), exact: verb === 'delete' }
+  }
+  const rows = (await findTransactions(supabase, account, find, categories)).map((row) => toRow(row, categories))
+  if (find.last) return { rows: rows.slice(0, 1), exact: true }
+  return { rows, exact: Boolean(find.all) || rows.length === 1 }
+}
+
+export async function lastRows(supabase: AdminClient, ctx: Pick<Context, 'account' | 'categories' | 'state'>): Promise<Row[]> {
+  const base = () => supabase
+    .from('transactions')
+    .select('id,amount,currency_code,merchant,item_description,payment_method,category_id,subcategory_id,occurred_on,created_at')
+    .eq('account_id', ctx.account.account.id)
+    .is('deleted_at', null)
+  if (ctx.state.batch?.length) {
+    const { data, error } = await base().in('id', ctx.state.batch.slice(0, CHUNK))
+    if (error) throw error
+    if (data?.length) return data.map((row) => toRow(row, ctx.categories))
+  }
+  const { data, error } = await base().order('created_at', { ascending: false }).limit(1)
+  if (error) throw error
+  return (data || []).map((row) => toRow(row, ctx.categories))
+}
+
+type EditSet = Extract<PlanItem, { kind: 'edit' }>['set']
+
+function editSet(fields: Fields, categories: CategoryRecord[]): EditSet | string {
+  const { category, sub, ...rest } = fields
+  if (!category && !sub) return rest
+  const scope = findCategory(categories, category, sub)
+  if (!scope.category) return `❓ Kategori *${category || sub}* tidak ada. Tulis nama kategori yang ada, misalnya *Transportasi*.`
+  return { ...rest, category: ref(scope.category)!, sub: ref(scope.sub) }
+}
+
+const changesRow = (row: Row, set: EditSet) =>
+  (set.amount !== undefined && set.amount !== row.amount) ||
+  (set.currency !== undefined && set.currency !== row.currency) ||
+  (set.date !== undefined && set.date !== row.date) ||
+  (set.payment !== undefined && set.payment !== row.payment) ||
+  (set.merchant !== undefined && set.merchant !== row.merchant) ||
+  (set.item !== undefined && set.item !== row.item) ||
+  (set.category !== undefined && (set.sub?.name || set.category.name) !== row.category)
+
+export function changeItem(key: string, rows: Row[], set: EditSet | null): PlanItem {
+  return set ? { key, kind: 'edit', rows, set } : { key, kind: 'delete', rows }
+}
+
+export async function resolveActions(supabase: AdminClient, ctx: Context, actions: Action[]): Promise<Resolved> {
+  const out: Resolved = { items: [], amends: [], drops: [], answers: [] }
+  const { account, categories, state } = ctx
+  const records = actions.filter((action) => action.do === 'record')
+  if (records.length) out.items.push(...await resolveRecords(supabase, ctx, records))
+
+  let order = records.length
+  for (const action of actions) {
+    const key = `${ctx.messageLogId}:${order++}`
+    if (action.do === 'amend' || action.do === 'drop') {
+      const item = state.plan?.items[action.n - 1]
+      if (!item) out.answers.push(`❓ Tidak ada nomor ${action.n} di daftar yang menunggu.`)
+      else if (action.do === 'drop') out.drops.push(item.key)
+      else {
+        const { do: _do, n: _n, ...fields } = action
+        out.amends.push({ key: item.key, fields })
+      }
+    } else if (action.do === 'edit' || action.do === 'delete') {
+      const set = action.do === 'edit' ? editSet(action.set, categories) : null
+      if (typeof set === 'string') { out.answers.push(set); continue }
+      const { from, text: words, category, sub, payment, amount, id, last, selected } = action.find
+      // Pengubahan yang hanya dibatasi tanggal hampir selalu berarti nama barangnya terlewat dibaca.
+      if (set && from && !(words || category || sub || payment || amount || id || last || selected)) {
+        out.answers.push('❓ Transaksi mana yang mau diubah? Sebutkan nama barang, tempat, atau kategorinya.')
+        continue
+      }
+      const single = actions.filter((a) => a.do === 'edit' || a.do === 'delete').length === 1
+      const all = action.find.all || (single && /\b(?:semua|semuanya|seluruh)\b/i.test(ctx.message)) || undefined
+      const found = await resolveRows(supabase, ctx, { ...action.find, all }, action.do)
+      const verb = action.do === 'edit' ? 'diubah' : 'dihapus'
+      if (!found.rows.length) {
+        out.answers.push(Object.keys(action.find).some((k) => !['last', 'all'].includes(k))
+          ? `🔎 Tidak ada transaksi yang cocok untuk ${verb}.`
+          : `❓ Transaksi mana yang mau ${verb}? Sebutkan nama, tanggal, atau nominalnya.`)
+        continue
+      }
+      if (found.rows.length > MAX_ROWS) {
+        out.answers.push(`⚠️ Ada ${found.rows.length} transaksi yang cocok. Batasnya ${MAX_ROWS} sekali jalan, jadi persempit periodenya.`)
+        continue
+      }
+      if (set && !Object.keys(set).length) {
+        if (found.rows.length === 1) {
+          out.target = { at: Date.now(), row: found.rows[0] }
+          out.answers.push(readyToEdit(found.rows[0]))
+        } else out.select = { at: Date.now(), rows: found.rows, set }
+        continue
+      }
+      const rows = set ? found.rows.filter((row) => changesRow(row, set)) : found.rows
+      if (!rows.length) { out.answers.push('✅ Sudah sesuai, tidak ada yang perlu diubah.'); continue }
+      if (found.exact || rows.length === 1) out.items.push(changeItem(key, rows, set))
+      else out.select = { at: Date.now(), rows, set }
+    } else if (action.do === 'budget_set' || action.do === 'budget_delete' || action.do === 'budget_view') {
+      const [year, month] = action.month.split('-').map(Number)
+      const range = monthRange(year, month)
+      const wide = /^(?:total|semua)?$/i.test(action.category)
+      const scope = wide ? { category: null, sub: null } : findCategory(categories, action.category, action.sub)
+      if (!wide && !scope.category) {
+        out.answers.push(`❓ Budget untuk kategori apa? *${action.category}* belum saya kenali, jadi belum ada yang diubah.`)
+        continue
+      }
+      // "budget makan" kadang dibaca AI sebagai subkategori ("Makan di Luar") yang tidak pernah disebut pengguna.
+      if (scope.sub && scope.category && !namesSub(ctx.message, scope.category.name, scope.sub.name)
+        && !(await loadBudgets(supabase, account, range, action.currency || null, asMatch(scope))).length) scope.sub = null
+      const match = asMatch(scope)
+      if (action.do === 'budget_view') {
+        // Tidak ada budget sesempit yang ditanya? Tampilkan yang menaunginya, bukan "belum ada".
+        const wider: BudgetMatch[] = [match, { category: match.category, subcategory: null }, { category: null, subcategory: null }]
+        for (const [i, option] of wider.entries()) {
+          if (i < 2 && !(await loadBudgets(supabase, account, range, action.currency || null, option)).length) continue
+          out.answers.push(await viewBudgets(supabase, account, option, range, action.currency || null, categories))
+          break
+        }
+        continue
+      }
+      const currency = action.currency || account.activeCurrency
+      if (action.do === 'budget_delete') {
+        const byId = new Map(categories.map((c) => [c.id, c]))
+        const all = /^semua$/i.test(action.category)
+        if (wide && !all && !/^total$/i.test(action.category)) { out.answers.push('❓ Budget mana yang dihapus? Sebutkan kategorinya.'); continue }
+        const one = all ? null : await findBudget(supabase, account, match, range, currency)
+        const budgets = all
+          ? (await loadBudgets(supabase, account, range, action.currency || null, match)).map((b) => ({ id: b.id, label: budgetRowLabel(b, byId), amount: Number(b.amount), currency: b.currency_code }))
+          : one ? [{ id: one.id, label: budgetRowLabel({ category_id: scope.category?.id || null, subcategory_id: scope.sub?.id || null }, byId), amount: one.amount, currency }] : []
+        if (!budgets.length) out.answers.push(`💰 Belum ada budget itu di ${range.label}.`)
+        else out.items.push({ key, kind: 'budget_delete', budgets, start: range.start })
+        continue
+      }
+      if (!action.category) { out.answers.push('❓ Budget untuk kategori apa? Belum ada yang diubah.'); continue }
+      const before = (await findBudget(supabase, account, match, range, currency))?.amount ?? null
+      const relative = action.mode !== 'set' || action.amount === null
+      if (relative && before === null) {
+        out.answers.push(`💰 Belum ada budget itu di ${range.label}. Buat dulu, misalnya *budget ${scope.sub?.name || scope.category?.name || 'total'} 1jt*.`)
+        continue
+      }
+      // AI kadang mengisi "repeat" tanpa diminta, dan itu bisa mematikan pengulangan diam-diam.
+      const repeat = /\b(?:tiap|setiap|per bulan|bulanan|rutin|\w*ulang\w*)\b/i.test(ctx.message) ? action.repeat : null
+      if (action.amount === null && repeat === null) { out.answers.push('❓ Berapa nominal budgetnya?'); continue }
+      const amount = action.amount === null ? before!
+        : action.mode === 'add' ? before! + action.amount
+          : action.mode === 'subtract' ? before! - action.amount : action.amount
+      if (amount <= 0 || amount > MAX_AMOUNT) { out.answers.push('⚠️ Hasil budgetnya tidak masuk akal, jadi tidak saya ubah.'); continue }
+      out.items.push({ key, kind: 'budget_set', category: ref(scope.category), sub: ref(scope.sub), start: range.start, currency, before, amount, repeat })
+    } else if (action.do === 'currency') {
+      if (action.currency === account.activeCurrency) out.answers.push(`💱 Mata uang aktif sudah *${action.currency}*.`)
+      else out.items.push({ key, kind: 'currency', currency: action.currency })
+    } else if (action.do === 'report') {
+      out.answers.push(await runReport(supabase, account, action.query, categories))
+      out.report = { at: Date.now(), query: action.query }
+    } else if (action.do === 'insight') out.answers.push(await generateInsights(supabase, account))
+    else if (action.do === 'unsupported') out.answers.push(UNSUPPORTED[action.what])
+    else if (action.do === 'ask') out.answers.push(`❓ ${action.question}`)
+    else if (action.do === 'chat') out.answers.push(CHAT[action.kind])
+  }
+  return out
+}
+
+export function readyToEdit(row: Row) {
+  return `✏️ *Siap dikoreksi*\n\n*${row.label}* · ${row.date}\n${[row.amount.toLocaleString('id-ID') + ` ${row.currency}`, row.category, row.payment].filter(Boolean).join(' · ')}\n\nTulis perubahannya, misalnya *jadi 48k*, *pakai qris*, atau *kategori Transportasi*.`
+}
+
+/** Terapkan koreksi ke rencana yang menunggu. Mengembalikan pesan bila koreksinya tidak bisa dipakai. */
+export function amendItem(item: PlanItem, fields: Fields, categories: CategoryRecord[]): string | null {
+  const set = editSet(fields, categories)
+  if (typeof set === 'string') return set
+  if (!Object.keys(set).length) return '❓ Apa yang mau diubah?'
+  if (item.kind === 'record') {
+    const { category, sub, ...rest } = set
+    Object.assign(item, rest, category ? { category, sub: sub || null, source: 'manual', confidence: 1, provider: null, model: null } : {})
+    return null
+  }
+  if (item.kind === 'edit') {
+    item.set = { ...item.set, ...set }
+    return null
+  }
+  if (item.kind === 'budget_set' && set.amount) {
+    item.amount = set.amount
+    return null
+  }
+  return '❓ Bagian itu tidak bisa diubah. Balas *BATAL*, lalu tulis perintahnya lagi.'
+}
+
+/** Perintah baru untuk hal yang sama menggantikan yang lama, supaya daftar tidak berisi dua hal yang bertentangan. */
+export function replaces(next: PlanItem, old: PlanItem): boolean {
+  if (next.kind === 'currency') return old.kind === 'currency'
+  if (next.kind === 'budget_set' && old.kind === 'budget_set') {
+    return next.start === old.start && next.currency === old.currency && next.category?.id === old.category?.id && next.sub?.id === old.sub?.id
+  }
+  if ((next.kind === 'edit' || next.kind === 'delete') && (old.kind === 'edit' || old.kind === 'delete')) {
+    const ids = new Set(next.rows.map((row) => row.id))
+    const same = old.rows.every((row) => ids.has(row.id))
+    if (next.kind === 'delete') return same
+    return old.kind === 'delete' ? same : same && Object.keys(old.set).every((key) => key in next.set)
+  }
+  return false
+}
+
+// ---------------------------------------------------------------- satu-satunya jalur tulis
+
+async function updateRows(supabase: AdminClient, account: AccountContext, ids: string[], values: Record<string, unknown>) {
+  let count = 0
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const { data, error } = await supabase.from('transactions').update(values)
+      .eq('account_id', account.account.id).is('deleted_at', null).in('id', ids.slice(i, i + CHUNK)).select('id')
+    if (error) throw error
+    count += (data || []).length
+  }
+  return count
+}
+
+async function learn(supabase: AdminClient, account: AccountContext, item: Extract<PlanItem, { kind: 'edit' }>) {
+  const { category, sub } = item.set
+  if (!category) return
+  const rule = { accountId: account.account.id, categoryId: category.id, subcategoryId: sub?.id || null }
+  const merchants = [...new Set(item.rows.map((row) => row.merchant).filter(Boolean))] as string[]
+  const words = [...new Set(item.rows.filter((row) => !row.merchant && row.item).map((row) => normalizeRuleText(row.item!).split(' ').slice(0, 4).join(' ')))]
+  for (const merchant of merchants.slice(0, 20)) await learnMerchantRule(supabase, { ...rule, merchant, source: 'correction' })
+  for (const term of words.slice(0, 20)) if (term) await learnKeywordRule(supabase, { ...rule, term })
+}
+
+/** Jalankan rencana yang sudah disetujui. `done` diisi bertahap agar kegagalan di tengah tetap jujur. */
+export async function executePlan(
+  supabase: AdminClient,
+  account: AccountContext,
+  items: PlanItem[],
+  done: { keys: Set<string>; lines: string[]; batch: string[] },
+) {
+  const today = todayYmd(account.account.timezone)
+  const finish = (item: PlanItem, note = '') => {
+    done.keys.add(item.key)
+    done.lines.push(describeItem(item, today, true) + note)
+  }
+
+  const records = items.filter((item) => item.kind === 'record')
+  if (records.length) {
+    const { data, error } = await supabase.from('transactions').upsert(records.map((item) => ({
+      account_id: account.account.id,
+      source_phone_id: account.phone.id,
+      source_message_log_id: item.logId,
+      source_item_index: item.index,
+      amount: item.amount,
+      currency_code: item.currency,
+      category_id: item.category!.id,
+      subcategory_id: item.sub?.id || null,
+      merchant: item.merchant,
+      item_description: item.item,
+      payment_method: item.payment,
+      occurred_on: item.date,
+      original_message: item.raw,
+      input_mode: 'whatsapp_text',
+      classification_source: item.source,
+      classification_confidence: item.confidence,
+      ai_provider: item.provider,
+      ai_model: item.model,
+      metadata: { segment: item.raw },
+    })), { onConflict: 'source_message_log_id,source_item_index', ignoreDuplicates: true }).select('id')
+    if (error) throw error
+    done.batch = (data || []).map((row) => row.id)
+    records.forEach((item) => finish(item))
+    for (const item of records) {
+      if (!item.merchant || !item.source.startsWith('ai_')) continue
+      try {
+        await learnMerchantRule(supabase, {
+          accountId: account.account.id, merchant: item.merchant, categoryId: item.category!.id, subcategoryId: item.sub?.id || null,
+          source: 'ai', confidence: item.confidence ?? 0.8,
+        })
+      } catch (error) {
+        console.error('merchant learning failed:', error)
+      }
+    }
+  }
+
+  for (const item of items) {
+    if (item.kind === 'record') continue
+    if (item.kind === 'edit') {
+      const { set } = item
+      const values = compact({
+        amount: set.amount, currency_code: set.currency, occurred_on: set.date, payment_method: set.payment,
+        merchant: set.merchant, item_description: set.item,
+        ...(set.category ? { category_id: set.category.id, subcategory_id: set.sub?.id || null, classification_source: 'manual', classification_confidence: 1 } : {}),
+      })
+      const count = await updateRows(supabase, account, item.rows.map((row) => row.id), values)
+      finish(item, count < item.rows.length ? `\n   ⚠️ ${item.rows.length - count} sudah tidak ada` : '')
+      try {
+        await learn(supabase, account, item)
+      } catch (error) {
+        console.error('category learning failed:', error)
+      }
+    } else if (item.kind === 'delete') {
+      const count = await updateRows(supabase, account, item.rows.map((row) => row.id), {
+        deleted_at: new Date().toISOString(), deletion_reason: 'confirmed via chat',
+      })
+      finish(item, count < item.rows.length ? `\n   ⚠️ ${item.rows.length - count} sudah tidak ada` : '')
+    } else if (item.kind === 'budget_set') {
+      const [year, month] = item.start.split('-').map(Number)
+      await saveMonthlyBudget(supabase, account, {
+        match: { category: item.category, subcategory: item.sub }, range: monthRange(year, month), currency: item.currency, amount: item.amount, repeat: item.repeat,
+      })
+      finish(item)
+    } else if (item.kind === 'budget_delete') {
+      const { error } = await supabase.from('budgets').delete().eq('account_id', account.account.id).in('id', item.budgets.map((b) => b.id))
+      if (error) throw error
+      finish(item)
+    } else {
+      await setActiveCurrency(supabase, account.account.id, item.currency)
+      finish(item)
+    }
+  }
+}

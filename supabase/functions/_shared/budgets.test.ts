@@ -2,7 +2,19 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 ;(globalThis as any).Deno = { env: { get: () => undefined } }
-const { handleBudgetCommand, setBudgetFromDashboard, deleteBudgetFromDashboard } = await import('./budgets.ts')
+const { setBudgetFromDashboard, deleteBudgetFromDashboard } = await import('./budgets.ts')
+const { localPlan } = await import('./local-plan.ts')
+const { executePlan, resolveActions } = await import('./plan-actions.ts')
+
+/** Perintah budget lewat chat, langsung disetujui. Tes konfirmasinya ada di assistant.test.ts. */
+async function chatBudget(db: ReturnType<typeof fake>, message: string) {
+  const plan = await resolveActions(db.client, {
+    account, categories: categories as any, state: {}, message, messageLogId: 'm', source: 'unknown', provider: null, model: null,
+  }, localPlan(message, account, {}, categories as any))
+  assert.deepEqual(db.writes, [], 'belum boleh menulis sebelum disetujui')
+  await executePlan(db.client, account, plan.items, { keys: new Set(), lines: [], batch: [] })
+  return plan.answers.join('\n')
+}
 
 const categories = [['1', null, 'Makanan & Minuman'], ['2', '1', 'Kopi & Kafe'], ['3', null, 'Kesehatan']]
   .map(([id, parent_id, name]) => ({ id, parent_id, name, account_id: null, slug: id, is_active: true }))
@@ -35,7 +47,7 @@ function fake(existing: unknown = null) {
 test('kategori tak dikenal bertanya balik dan tidak menyentuh budget total', async () => {
   for (const message of ['buat budget gym 300rb bulan ini', 'buat budget gym total 300rb', 'buat budget 300rb']) {
     const db = fake({ id: 'total' })
-    assert.match((await handleBudgetCommand(db.client, account, message))!, /kategori apa/i)
+    assert.match(await chatBudget(db, message), /kategori apa/i)
     assert.deepEqual(db.writes, [])
   }
 })
@@ -43,7 +55,7 @@ test('kategori tak dikenal bertanya balik dan tidak menyentuh budget total', asy
 test('budget total tetap bisa dibuat kalau diminta', async () => {
   for (const message of ['buat budget total 3jt', 'buat budget semua pengeluaran 3jt', 'buat total budget 3jt']) {
     const db = fake()
-    await handleBudgetCommand(db.client, account, message)
+    await chatBudget(db, message)
     assert.equal(db.writes[0].op, 'insert')
     assert.equal(db.writes[0].value.category_id, null)
     assert.equal(db.writes[0].value.amount, 3_000_000)
@@ -52,7 +64,7 @@ test('budget total tetap bisa dibuat kalau diminta', async () => {
 
 test('budget kategori lewat chat tetap bekerja', async () => {
   const db = fake()
-  await handleBudgetCommand(db.client, account, 'buat budget makan 1jt bulan ini')
+  await chatBudget(db, 'buat budget makan 1jt bulan ini')
   assert.equal(db.writes[0].value.category_id, '1')
 })
 
@@ -94,26 +106,26 @@ test('ulangi tiap bulan lewat chat', async () => {
     ['ubah budget makan 1jt jangan diulang', false], ['buat budget makan 1jt', false],
   ] as const) {
     const db = fake()
-    await handleBudgetCommand(db.client, account, message)
+    await chatBudget(db, message)
     assert.equal(db.writes[0].value.amount, 1_000_000, message)
     assert.equal(db.writes[0].value.category_id, '1', message)
     assert.equal(db.writes[0].value.repeat_monthly, repeat, message)
   }
   for (const [message, repeat] of [['ulangi budget makan tiap bulan', true], ['stop ulangi budget makan', false]] as const) {
-    const db = fake({ id: 'b1' })
-    await handleBudgetCommand(db.client, account, message)
-    assert.deepEqual(db.writes[0].value, { repeat_monthly: repeat }, message)
+    const db = fake({ id: 'b1', amount: 700_000 })
+    await chatBudget(db, message)
+    assert.deepEqual(db.writes[0].value, { amount: 700_000, repeat_monthly: repeat }, message)
   }
   const unknown = fake({ id: 'total' })
-  await handleBudgetCommand(unknown.client, account, 'ulangi budget gym tiap bulan')
+  await chatBudget(unknown, 'ulangi budget gym tiap bulan')
   assert.deepEqual(unknown.writes, [])
 })
 
 test('mengubah nominal tidak mematikan pengulangan, budget baru mengikuti bulan sebelumnya', async () => {
-  const kept = fake({ id: 'b1' })
-  await handleBudgetCommand(kept.client, account, 'ubah budget makan 2jt')
+  const kept = fake({ id: 'b1', amount: 1_000_000 })
+  await chatBudget(kept, 'ubah budget makan 2jt')
   assert.deepEqual(kept.writes[0].value, { amount: 2_000_000 })
-  const inherited = fake({ repeat_monthly: true })
-  await handleBudgetCommand(inherited.client, account, 'buat budget makan bulan depan 2jt')
+  const inherited = fake({ repeat_monthly: true }) // tanpa id: budget bulan itu belum ada
+  await chatBudget(inherited, 'buat budget makan bulan depan 2jt')
   assert.equal(inherited.writes[0].value.repeat_monthly, true)
 })

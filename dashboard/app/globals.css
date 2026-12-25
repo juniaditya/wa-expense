@@ -396,6 +396,15 @@ th { font-size: 12px; }
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+.chat-quick-reply.primary {
+  background: #176b52;
+  border-color: #176b52;
+  color: #fff;
+}
+.chat-quick-reply.primary:hover:not(:disabled) {
+  background: #12583f;
+  border-color: #12583f;
+}
 .chat-quick-reply.danger {
   background: #fff7f7;
   border-color: #efcaca;

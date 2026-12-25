@@ -25,7 +25,7 @@ export type ChatMessage = {
 type QuickReply = {
   label: string
   value: string
-  tone?: 'default' | 'danger'
+  tone?: 'default' | 'primary' | 'danger'
 }
 
 function readQuickReplies(payload: Record<string, unknown> | null): QuickReply[] {
@@ -36,9 +36,10 @@ function readQuickReplies(payload: Record<string, unknown> | null): QuickReply[]
     if (!item || typeof item !== 'object') return []
     const value = String((item as Record<string, unknown>).value || '').trim()
     const label = String((item as Record<string, unknown>).label || '').trim()
-    const tone = (item as Record<string, unknown>).tone === 'danger' ? 'danger' : 'default'
+    const rawTone = (item as Record<string, unknown>).tone
+    const tone = rawTone === 'danger' || rawTone === 'primary' ? rawTone : 'default'
     return value && label ? [{ value, label, tone } satisfies QuickReply] : []
-  }).slice(0, 8)
+  }).slice(0, 10)
 }
 
 export function ChatClient({
@@ -359,7 +360,7 @@ export function ChatClient({
                       <button
                         key={`${m.id}-${reply.value}`}
                         type="button"
-                        className={`chat-quick-reply ${reply.tone === 'danger' ? 'danger' : ''}`}
+                        className={`chat-quick-reply ${reply.tone === 'default' ? '' : reply.tone}`}
                         disabled={busy}
                         onClick={() => void sendQuickReply(reply)}
                         aria-label={`Balas ${reply.label}`}
@@ -392,7 +393,7 @@ export function ChatClient({
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Ketik seperti di WhatsApp: sate 15k bca, bulan ini habis berapa?..."
+          placeholder="Misal: kopi 18k, parkir 5k"
           rows={1}
           maxLength={4000}
           disabled={busy || recording}
