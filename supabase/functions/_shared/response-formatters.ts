@@ -157,7 +157,8 @@ export function formatNominalMissing(): string {
     `Coba kirim seperti:\n` +
     `• makan ayam 25k\n` +
     `• grab 18rb qris\n` +
-    `• kopi 450 yen`
+    `• kopi 450 yen\n\n` +
+    `Ketik *MENU* untuk melihat contoh lainnya.`
   )
 }
 
@@ -202,8 +203,10 @@ export function formatAccountCreated(username: string, timeZone: string): string
     `✅ *Akun siap*\n\n` +
     `*${username}*\n` +
     `IDR · ${timeZone}\n\n` +
-    `Coba kirim:\n` +
-    `*makan siang 25k qris*`
+    `Mulai dengan contoh:\n` +
+    `*makan siang 25k qris*\n\n` +
+    `Ketik *MENU* kapan saja untuk melihat semua perintah dan contoh.\n` +
+    `Ketik *DASHBOARD* untuk mendapatkan link website WA Expense, tempat kamu bisa melihat riwayat dan analitik.`
   )
 }
 
@@ -214,6 +217,8 @@ export function formatUnregistered(): string {
     `*DAFTAR username*\n\n` +
     `Contoh:\n` +
     `*DAFTAR Juni*\n\n` +
+    `Setelah terdaftar, ketik *MENU* untuk melihat semua perintah.\n` +
+    `Ketik *DASHBOARD* untuk akses dashboard web setelah akun dibuat.\n\n` +
     `Punya akun dari nomor lain? Buat kode tautkan dari nomor lama, lalu kirim:\n` +
     `*TAUTKAN KODE*`
   )
@@ -241,6 +246,40 @@ export function formatDeleteConfirmation(args: {
     `*1* · Hapus semua\n` +
     `*2* · Lihat rincian\n` +
     `*3* · Batal`
+  )
+}
+
+export function formatDeleteChoices(rows: Array<{
+  label: string
+  amount: number
+  currency: CurrencyCode
+  occurredOn: string
+}>): string {
+  const lines = rows.slice(0, 8).map((row, index) =>
+    `*${index + 1}* · ${dateLabel(row.occurredOn)} · ${row.label}\n   ${formatMoney(row.amount, row.currency)}`,
+  )
+  const more = rows.length > 8 ? `\n\n…dan ${rows.length - 8} transaksi lain.` : ''
+
+  return (
+    `🗑️ *Pilih transaksi yang mau dihapus*\n\n` +
+    `${lines.join('\n\n')}${more}\n\n` +
+    `Balas nomor pilihan, *SEMUA*, atau *BATAL*.`
+  )
+}
+
+export function formatDeleteSingleConfirmation(row: {
+  label: string
+  amount: number
+  currency: CurrencyCode
+  occurredOn: string
+}): string {
+  return (
+    `🗑️ *Hapus transaksi ini?*\n\n` +
+    `${dateLabel(row.occurredOn)} · ${row.label}\n` +
+    `*${formatMoney(row.amount, row.currency)}*\n\n` +
+    `Balas:\n` +
+    `*1* · Hapus\n` +
+    `*2* · Batal`
   )
 }
 
@@ -296,6 +335,17 @@ export function formatCorrectionChoices(rows: Array<{
     `✏️ *Pilih transaksi yang mau dikoreksi*\n\n` +
     `${lines.join('\n')}\n\n` +
     `Balas nomor pilihan, atau *BATAL*.`
+  )
+}
+
+export function formatIntentClarification(): string {
+  return (
+    `🤔 *Maksudmu yang mana?*\n\n` +
+    `Saya belum cukup yakin membaca perintahmu.\n\n` +
+    `*1* · Lihat laporan / riwayat\n` +
+    `*2* · Koreksi transaksi\n` +
+    `*3* · Hapus transaksi\n` +
+    `*4* · Batal`
   )
 }
 

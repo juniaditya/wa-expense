@@ -8,8 +8,54 @@ import { todayYmd } from '../_shared/date.ts'
 import { readReceiptImage, transcribeVoice } from '../_shared/media.ts'
 import { APP } from '../_shared/config.ts'
 import { prepareCorrectionFromDashboard } from '../_shared/corrections.ts'
+import { formatNominalMissing, formatProcessingFailure } from '../_shared/response-formatters.ts'
 import { deleteBudgetFromDashboard, setBudgetFromDashboard } from '../_shared/budgets.ts'
 
+
+// WA Expense v1.12: contextual quick replies.
+// The bot still sends plain-text numbered options to WhatsApp. Web Chat receives
+// the same reply plus structured quick-reply metadata so the UI can render buttons.
+type QuickReply = {
+  label: string
+  value: string
+  tone?: 'default' | 'danger'
+}
+
+function quickRepliesFromReply(reply: string): QuickReply[] {
+  const result: QuickReply[] = []
+  const seen = new Set<string>()
+
+  const add = (label: string, value: string, tone: QuickReply['tone'] = 'default') => {
+    const cleanValue = String(value || '').trim()
+    const cleanLabel = String(label || '').replace(/\*/g, '').trim()
+    if (!cleanValue || !cleanLabel || seen.has(cleanValue.toLowerCase())) return
+    seen.add(cleanValue.toLowerCase())
+    result.push({
+      label: cleanLabel.slice(0, 72),
+      value: cleanValue,
+      tone,
+    })
+  }
+
+  for (const rawLine of String(reply || '').split(/\r?\n/)) {
+    const line = rawLine.replace(/\*/g, '').trim()
+    const numbered = line.match(/^(\d{1,2})\s*(?:·|\.|\)|-)\s*(.+)$/)
+    if (!numbered) continue
+    const label = numbered[2].trim()
+    add(label, numbered[1], /\bhapus\b|\bdelete\b/i.test(label) ? 'danger' : 'default')
+  }
+
+  if (/\*?SEMUA\*?/i.test(reply)) add('Semua', 'SEMUA', 'danger')
+  if (/\*?BATAL\*?/i.test(reply)) add('Batal', 'BATAL')
+
+  if (!result.length && /^✅\s+\*(?:Tercatat|\d+\s+transaksi\s+tercatat)\*/im.test(reply)) {
+    add('Batalkan terakhir', 'undo')
+    add('Koreksi terakhir', 'edit terakhir')
+    add('Lihat hari ini', 'pengeluaran hari ini')
+  }
+
+  return result.slice(0, 8)
+}
 
 const WEB_RATE_LIMIT_PER_MINUTE = 30
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -90,7 +136,13 @@ function structuredDump(message: string) {
 
 async function insertOutbound(
   supabase: ReturnType<typeof createAdminClient>,
-  args: { accountId: string; phoneE164: string; inboundId: string; reply: string },
+  args: {
+    accountId: string
+    phoneE164: string
+    inboundId: string
+    reply: string
+    quickReplies?: QuickReply[]
+  },
 ) {
   const { error } = await supabase.from('message_logs').insert({
     account_id: args.accountId,
@@ -101,7 +153,11 @@ async function insertOutbound(
     direction: 'outbound',
     message_type: 'text',
     body: args.reply,
-    payload: { channel: 'web', reply_to: args.inboundId },
+    payload: {
+      channel: 'web',
+      reply_to: args.inboundId,
+      quick_replies: args.quickReplies || [],
+    },
     status: 'sent',
     processed_at: new Date().toISOString(),
   })
@@ -250,16 +306,29 @@ Deno.serve(async (req) => {
     }
     }
 
-    await insertOutbound(supabase, { accountId, phoneE164, inboundId, reply })
+    const quickReplies = quickRepliesFromReply(reply)
+    await insertOutbound(supabase, { accountId, phoneE164, inboundId, reply, quickReplies })
     await supabase.from('message_logs').update({ status: 'processed', processed_at: new Date().toISOString() }).eq('id', inboundId)
 
     console.log(JSON.stringify({
       level: 'info', message: 'web-chat completed', requestId, accountId, type,
+      quickReplyCount: quickReplies.length,
       durationMs: Date.now() - started,
     }))
-    return json({ ok: true, reply, resolvedText: engineText, extracted, inboundMessageId: inboundId })
+    return json({
+      ok: true,
+      reply,
+      quickReplies,
+      resolvedText: engineText,
+      extracted,
+      inboundMessageId: inboundId,
+    })
   } catch (error) {
     const message = readableError(error)
+    const userReply = /Nominal transaksi tidak dapat dibaca/i.test(message)
+      ? formatNominalMissing()
+      : formatProcessingFailure()
+
     console.error(JSON.stringify({ level: 'error', message: 'web-chat failed', requestId, accountId: accountId || null, error: message, durationMs: Date.now() - started }))
     if (inboundId) {
       await supabase.from('message_logs').update({ status: 'failed', error_text: message }).eq('id', inboundId)
@@ -269,11 +338,11 @@ Deno.serve(async (req) => {
             accountId,
             phoneE164,
             inboundId,
-            reply: `⚠️ Pesan belum berhasil diproses.\n${message}`,
+            reply: userReply,
           })
         } catch (_) {}
       }
     }
-    return json({ error: message }, 400)
+    return json({ error: userReply }, 400)
   }
 })

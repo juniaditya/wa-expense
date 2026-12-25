@@ -122,7 +122,7 @@ function targetTokens(beforeText: string, matchedDate: string | null): string[] 
   let value = normalizeRuleText(beforeText)
   if (matchedDate) value = value.replace(normalizeRuleText(matchedDate), ' ')
   value = value
-    .replace(/\b(?:ganti|ubah|edit|koreksi|betulkan|perbaiki|yang|tadi|terakhir|dari|jadi|salah|transaksi|catatan|pengeluaran|tanggal|pada|di|nominal|harga)\b/g, ' ')
+    .replace(/\b(?:ganti|ubah|edit|koreksi|betulkan|perbaiki|yang|tadi|terakhir|barusan|dari|jadi|salah|keliru|harusnya|mestinya|seharusnya|semestinya|transaksi|catatan|pengeluaran|tanggal|pada|di|nominal|nominalnya|harga|itu|ini|dong|deh|nih)\b/g, ' ')
     .replace(/\b(?:januari|jan|februari|feb|maret|mar|april|apr|mei|juni|jun|juli|jul|agustus|agu|agt|september|sept|sep|oktober|okt|november|nov|desember|des)\b/g, ' ')
     .replace(/\b\d+[\d.,]*(?:k|rb|ribu|jt|juta|yen|jpy|idr|rp)?\b/g, ' ')
     .replace(/\s+/g, ' ')
@@ -203,7 +203,7 @@ async function applyCorrection(
   const changes: string[] = []
 
   const newAmount = parseAmount(after, tx.currency_code as CurrencyCode)
-  if (newAmount && (hasArrow || /\b(?:salah|nominal|harga|ubah|edit|koreksi|betulkan|perbaiki)\b/.test(normalized) || /^\s*\d/.test(message))) {
+  if (newAmount && (hasArrow || /\b(?:salah|keliru|nominal|nominalnya|harga|ubah|edit|koreksi|betulkan|perbaiki|harusnya|mestinya|seharusnya|semestinya)\b/.test(normalized) || /^\s*\d/.test(message))) {
     if (Number(tx.amount) !== newAmount.amount || tx.currency_code !== newAmount.currencyCode) {
       updates.amount = newAmount.amount
       updates.currency_code = newAmount.currencyCode
@@ -276,7 +276,13 @@ async function applyCorrection(
 
 export function looksLikeCorrection(message: string): boolean {
   const text = normalizeRuleText(message)
-  return /^(?:ganti|ubah|edit|koreksi|betulkan|perbaiki|salah\b|yang tadi|tadi bukan|tadi pakai|pakai )/.test(text) || /\bjadi\b/.test(text)
+  if (/^(?:ganti|ubah|edit|koreksi|betulkan|perbaiki|salah\b|yang tadi|tadi bukan|tadi pakai|pakai )/.test(text)) return true
+  if (/\bjadi\b/.test(text)) return true
+
+  // Natural correction language such as:
+  // "yang bensin kemarin salah" / "bensin tadi harusnya 48k".
+  return /\b(?:salah|keliru|harusnya|mestinya|seharusnya|semestinya)\b/.test(text) &&
+    /\b(?:tadi|kemarin|hari ini|transaksi|catatan|pengeluaran|bensin|makan|belanja|kopi|grab|gojek|qris|tunai|cash|bca|bri|mandiri)\b/.test(text)
 }
 
 export async function handleCorrection(
@@ -330,6 +336,27 @@ export async function handleCorrection(
   })
 }
 
+function parseChoiceIndex(message: string): number | null {
+  const text = normalizeRuleText(message)
+  const numeric = text.match(/^(?:pilih\s+|nomor\s+|no\s+|yang\s+)?(\d{1,2})(?:\b|$)/)?.[1]
+  if (numeric) return Number(numeric) - 1
+
+  const words: Record<string, number> = {
+    pertama: 0,
+    satu: 0,
+    kedua: 1,
+    dua: 1,
+    ketiga: 2,
+    tiga: 2,
+    keempat: 3,
+    empat: 3,
+    kelima: 4,
+    lima: 4,
+  }
+  const word = text.match(/\b(?:yang\s+|pilih\s+|nomor\s+)?(pertama|kedua|ketiga|keempat|kelima|satu|dua|tiga|empat|lima)\b/)?.[1]
+  return word && word in words ? words[word] : null
+}
+
 export async function handlePendingCorrectionResponse(
   supabase: AdminClient,
   account: AccountContext,
@@ -339,7 +366,7 @@ export async function handlePendingCorrectionResponse(
   if (!state || !['correction_select', 'correction_target'].includes(String(state.pending_intent || ''))) return null
 
   const text = normalizeRuleText(message)
-  if (/^(?:batal|batalkan|jangan|cancel|3)$/.test(text)) {
+  if (/^(?:batal|batalkan|jangan|cancel)$/.test(text)) {
     await setPending(supabase, account, null)
     return '✅ Koreksi dibatalkan. Tidak ada transaksi yang diubah.'
   }
@@ -368,10 +395,15 @@ export async function handlePendingCorrectionResponse(
     })
   }
 
+  // Release selection mode if the user clearly starts another command.
+  if (/^(?:menu|help|bantuan|dashboard|currency|mata uang|kode tautkan|hubungkan nomor|hapus|delete|buang|bersihkan|laporan|total|berapa|budget|insight)\b/.test(text)) {
+    await setPending(supabase, account, null)
+    return null
+  }
+
   const pending = (state.pending_data || {}) as PendingCorrectionSelect
-  const pick = text.match(/^(?:pilih\s*)?(\d{1,2})$/)?.[1]
-  if (!pick) return 'Balas nomor transaksi yang ingin dikoreksi, atau *BATAL*.'
-  const index = Number(pick) - 1
+  const index = parseChoiceIndex(message)
+  if (index === null) return 'Balas nomor transaksi yang ingin dikoreksi, atau *BATAL*.'
   const transactionId = pending.transaction_ids?.[index]
   if (!transactionId) return 'Nomor pilihan tidak tersedia. Pilih nomor yang ada di daftar.'
 
@@ -381,7 +413,11 @@ export async function handlePendingCorrectionResponse(
     return 'Transaksi yang dipilih sudah tidak tersedia.'
   }
 
-  const result = await applyCorrection(supabase, account, tx, pending.original_message)
+  // "yang kedua jadi 48k" can select and correct in one reply.
+  // A plain selection such as "2" still applies the original correction request.
+  const selectionOnly = /^(?:pilih\s+|nomor\s+|no\s+|yang\s+)?(?:\d{1,2}|pertama|kedua|ketiga|keempat|kelima|satu|dua|tiga|empat|lima)$/.test(text)
+  const correctionMessage = selectionOnly ? pending.original_message : message
+  const result = await applyCorrection(supabase, account, tx, correctionMessage)
   return result || formatCorrectionReady({
     amount: Number(tx.amount),
     currency: tx.currency_code,
