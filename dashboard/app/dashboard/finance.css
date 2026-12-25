@@ -199,7 +199,13 @@ body:has(.fx-sheet[open]) { overflow: hidden; }
 .fx-switch i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .fx-switch[aria-checked="true"] i { background: var(--fx-green); }
 .fx-switch[aria-checked="true"] i::after { transform: translateX(18px); }
-.fx-range { width: 100%; height: 44px; margin-top: 8px; accent-color: var(--fx-green); }
+.fx-steps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0 8px; }
+.fx-steps button { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.fx .fx-steps button:disabled { opacity: .45; }
+.fx-quick { display: grid; gap: 8px; margin-bottom: 8px; }
+.fx-quick > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.fx-quick button { flex: 1 0 0; white-space: nowrap; }
+.fx-quick small { margin-right: 4px; font-size: 13px; font-weight: 500; opacity: .85; }
 
 @media (max-width: 760px) {
   .fx-bar { top: 58px; margin-top: -10px; padding-top: 10px; }
