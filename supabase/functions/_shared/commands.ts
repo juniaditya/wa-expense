@@ -11,6 +11,7 @@ const MENU =
   `📊 *Tanya*\n• pengeluaran Juli sampai Desember\n• berapa kali beli kopi bulan ini\n• rata-rata makan per hari\n• bandingkan makan Oktober dan November\n• lalu lanjut: yang qris saja\n\n` +
   `✏️ *Ubah dan hapus*\n• bensin kemarin harusnya 48k\n• semua grab bulan ini jadi Transportasi\n• hapus makan kemarin\n• undo\n\n` +
   `🎯 *Budget*\n• budget makan 1jt tiap bulan\n• naikin budget makan 200rb\n• sisa budget makan\n• kalau beli sepatu 500rb masih aman?\n• hari ini boleh jajan berapa\n\n` +
+  `🔔 *Tagihan dan rekap*\n• ingatkan kos 1,5jt tiap tanggal 1\n• daftar tagihan\n• nyalakan rekap mingguan\n\n` +
   `⚙️ *Lainnya*\n• insight\n• ganti mata uang yen\n• dashboard · atur password\n• kode tautkan`
 
 /** Perintah tetap yang tidak mengubah catatan keuangan. */

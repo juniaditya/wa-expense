@@ -58,11 +58,18 @@ export type Action =
   /** Minta pertimbangan. Tidak pernah mencatat apa pun. amount null = "hari ini boleh jajan berapa". */
   | { do: 'advise'; amount: number | null; item?: string; category?: string; sub?: string; currency?: CurrencyCode; month: string }
   | { do: 'currency'; currency: CurrencyCode }
+  | { do: 'bill_set'; name: string; amount?: number; day?: number; category?: string; sub?: string; currency?: CurrencyCode }
+  | { do: 'bill_delete'; name: string }
+  | { do: 'bill_paid'; name: string; date?: string }
+  | { do: 'bill_view' }
+  | { do: 'notify'; what: NotifyKind; on: boolean }
   | { do: 'report'; query: ReportQuery }
   | { do: 'insight' }
   | { do: 'unsupported'; what: 'income' | 'reminder' | 'recurring' | 'export' | 'other' }
   | { do: 'ask'; question: string }
   | { do: 'chat'; kind: 'greeting' | 'thanks' | 'other' }
+
+export type NotifyKind = 'weekly' | 'daily' | 'budget' | 'all'
 
 export type Ref = { id: string; name: string }
 
@@ -112,6 +119,18 @@ export type PlanItem = { key: string } & (
   }
   | { kind: 'budget_delete'; budgets: Array<{ id: string; label: string; amount: number; currency: CurrencyCode }>; start: string }
   | { kind: 'currency'; currency: CurrencyCode }
+  | {
+    kind: 'bill_set'
+    name: string
+    amount: number
+    currency: CurrencyCode
+    day: number
+    category: Ref | null
+    sub: Ref | null
+    before: { amount: number; currency: CurrencyCode; day: number } | null
+  }
+  | { kind: 'bill_delete'; id: string; name: string; amount: number; currency: CurrencyCode }
+  | { kind: 'notify'; what: NotifyKind; on: boolean }
 )
 
 export type PlanState = {

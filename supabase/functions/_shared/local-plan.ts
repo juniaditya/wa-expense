@@ -51,6 +51,26 @@ export function plainAdvice(message: string, account: AccountContext): Action[] 
   return !rest && /\b(?:boleh|bisa|aman)\b/.test(text) && /\b(?:berapa|brp)\b/.test(text) ? [{ do: 'advise', amount: null, month }] : null
 }
 
+/** Tagihan rutin dan notifikasi dengan kalimat baku, termasuk isi tombol saran. */
+export function plainBills(message: string, account: AccountContext): Action[] | null {
+  const text = normalizeRuleText(message).replace(/[?!]/g, '').trim()
+  if (/^(?:(?:lihat|cek|daftar) )?tagihan(?: rutin)?$/.test(text)) return [{ do: 'bill_view' }]
+  const toggle = text.match(/^(nyalakan|aktifkan|matikan|stop|hentikan) (rekap mingguan|ringkasan harian|peringatan budget|(?:semua )?notifikasi)$/)
+  if (toggle) {
+    const what = ({ 'rekap mingguan': 'weekly', 'ringkasan harian': 'daily', 'peringatan budget': 'budget' } as const)[toggle[2] as 'rekap mingguan'] || 'all'
+    return [{ do: 'notify', what, on: /^(?:nyala|aktif)/.test(toggle[1]) }]
+  }
+  const gone = text.match(/^(?:hapus|stop|matikan|hentikan) (?:pengingat|tagihan rutin) (\p{L}[\p{L}\p{N} ]*)$/u)
+  if (gone) return [{ do: 'bill_delete', name: gone[1] }]
+  const set = message.trim().match(/^(?:tolong )?ing[ae]t(?:kan|in)?(?: saya| aku)?(?: bayar)? (.+?) (?:tiap|setiap)(?: bulan)?(?: (?:tanggal|tgl))? (\d{1,2})$/i)
+  if (!set || Number(set[2]) < 1 || Number(set[2]) > 31) return null
+  const amount = parseAmount(set[1], account.activeCurrency)
+  if (!amount || (amount.currencyCode === 'IDR' && amount.amount < 1000)) return null
+  const name = set[1].replace(amount.matchedText, ' ').replace(/\s+/g, ' ').trim()
+  return /^\p{L}[\p{L} ]*$/u.test(name) && !/\b(?:dan|sama|terus)\b/i.test(name)
+    ? [{ do: 'bill_set', name, amount: amount.amount, currency: amount.currencyCode, day: Number(set[2]) }] : null
+}
+
 /** "Kalau beli sepatu 500rb masih aman?" saat AI tidak tersedia. Ragu sedikit saja: null. */
 function localAdvice(message: string, account: AccountContext): Action[] | null {
   const text = normalizeRuleText(message)

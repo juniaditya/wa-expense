@@ -5,9 +5,9 @@ import { loadAvailableCategories } from './categories.ts'
 import { handleStaticCommands } from './commands.ts'
 import { AI } from './config.ts'
 import { todayYmd } from './date.ts'
-import { localPlan, plainAdvice, plainAmend, plainCurrency, plainRecords, plainReport } from './local-plan.ts'
+import { localPlan, plainAdvice, plainAmend, plainBills, plainCurrency, plainRecords, plainReport } from './local-plan.ts'
 import { normalizeRuleText } from './normalize.ts'
-import { amendItem, changeItem, executePlan, lastRows, parseActions, readyToEdit, replaces, resolveActions, type Resolved } from './plan-actions.ts'
+import { amendItem, changeItem, executePlan, lastRows, parseActions, readyToEdit, replaces, resolveActions, resolvePaid, type Resolved } from './plan-actions.ts'
 import { cardButtons, formatCard, rowLine } from './plan-format.ts'
 import { changeState, fresh, loadState, PLAN_TTL, SHORT_TTL } from './plan-state.ts'
 import { planWithAi } from './planner.ts'
@@ -102,9 +102,10 @@ async function confirm(supabase: AdminClient, req: Request, state: PlanState): P
       { label: 'Coba lagi', value: 'ya', tone: 'primary' }, { label: '✖️ Batal', value: 'batal' },
     ])
   }
-  const deleted = items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete')
+  const deleted = items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete' || item.kind === 'bill_delete')
   return only(`${deleted ? '🗑️ *Terhapus*' : '✅ *Tersimpan*'}\n\n${done.lines.join('\n\n')}`, done.batch.length
     ? [{ label: '↩️ Urungkan', value: 'undo' }, { label: 'Lihat hari ini', value: 'pengeluaran hari ini' }]
+    : items.some((item) => item.kind === 'bill_set' || item.kind === 'bill_delete') ? [{ label: 'Lihat tagihan', value: 'daftar tagihan' }]
     : [{ label: 'Lihat bulan ini', value: 'pengeluaran bulan ini' }])
 }
 
@@ -169,6 +170,7 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
     if (!web) parts.push('Jadi beli? Balas *CATAT ITU*, nanti saya tampilkan dulu sebelum disimpan.')
     buttons = [{ label: items.length > 1 ? `Catat ${items.length} barang` : `Catat ${items[0].merchant || items[0].item}`.slice(0, 40), value: 'catat itu' }, ...(buttons.length ? buttons : [{ label: 'Lihat budget', value: 'lihat budget' }])]
   }
+  if (resolved.buttons?.length && !buttons.length) buttons = resolved.buttons
   if (resolved.select) {
     const pick = choices(resolved.select.rows, resolved.select.set ? 'ubah' : 'hapus', today)
     parts.push(pick.reply)
@@ -179,7 +181,7 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
 
 async function understand(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[]) {
   const { account, message } = req
-  const local = plainAmend(message, account, state, categories) || plainAdvice(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
+  const local = plainAmend(message, account, state, categories) || plainAdvice(message, account) || plainBills(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
   if (local) return { actions: local, provider: null, model: null }
   if (AI.enabled()) {
     try {
@@ -264,6 +266,12 @@ export async function respond(supabase: AdminClient, req: Request): Promise<Repl
   if (looksLikeDump(req.message)) return only(formatStructuredInputRejected())
 
   const categories = await loadAvailableCategories(supabase, account.account.id)
+  // Balasan pengingat tagihan: "sudah", "sudah kos", "kos sudah dibayar".
+  const paid = text.match(/^(?:(.+) )?(?:sudah|udah|sdh|udh|lunas)(?: (?:di ?bayar|bayar|lunas|beres|transfer))*(?: (.+))?$/)
+  if (paid && !/[?\d]/.test(req.message) && !/\b(?:apa|apakah|belum|kapan|dan)\b/.test(text)) {
+    const resolved = await resolvePaid(supabase, { account, categories, message: req.message, messageLogId: req.messageLogId }, (paid[1] || paid[2] || '').replace(/^(?:tagihan|semua)\b ?/, ''))
+    if (resolved) return present(supabase, req, resolved, categories)
+  }
   if (/^(?:undo|urungkan|hapus terakhir|batalkan terakhir|batal terakhir|hapus yang tadi|hapus yang terakhir)$/.test(text)) {
     const rows = await lastRows(supabase, { account, categories, state })
     return rows.length

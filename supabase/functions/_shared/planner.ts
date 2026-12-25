@@ -36,7 +36,12 @@ AKSI
 {"do":"report","metric":M,"from":"YYYY-MM-DD","to":"YYYY-MM-DD","vs_from":"...","vs_to":"...","find":F,"limit":20,"sort":"time_desc|time_asc|amount_desc|amount_asc"} = pertanyaan tentang pengeluaran.
  M: total, count (berapa kali), list (rincian), largest, top_categories, top_merchants, recent, average (rata-rata per hari), compare (from/to = periode yang ditanya, biasanya yang lebih baru; vs_* = pembanding).
 {"do":"insight"} = minta analisis pola atau boros di mana.
-{"do":"unsupported","what":"income|reminder|recurring|export|other"} = gaji/uang masuk/refund=income; minta diingatkan=reminder; catat otomatis tiap bulan=recurring; kirim file/excel=export.
+{"do":"bill_set","name":"Kos","amount":1500000,"day":1,"category":"...","sub":"..."} = tagihan bulanan yang diingatkan ("ingatkan kos 1,5jt tiap tanggal 1", "netflix 54rb tiap tgl 5", "tagihan kos jadi 1,6jt"). day = tanggal 1-31. Hilangkan amount/day yang tidak disebut.
+{"do":"bill_delete","name":"Netflix"} = berhenti diingatkan / hapus tagihan rutin. Bila menyebut kapan ("hapus tagihan listrik kemarin"), itu transaksi: pakai delete.
+{"do":"bill_paid","name":"Kos","date":"YYYY-MM-DD"} = bilang sudah membayar tagihan TANPA menyebut nominal ("kos udah dibayar kemarin"). Dengan nominal = record.
+{"do":"bill_view"} = daftar tagihan rutin, tagihan apa yang belum dibayar.
+{"do":"notify","what":"weekly|daily|budget|all","on":true} = nyalakan/matikan rekap mingguan, ringkasan harian, peringatan budget, atau semua notifikasi.
+{"do":"unsupported","what":"income|reminder|recurring|export|other"} = gaji/uang masuk/refund=income; pengingat selain tagihan bulanan=reminder; minta dicatat otomatis tanpa konfirmasi=recurring; kirim file/excel=export.
 {"do":"ask","question":"..."} = hanya bila tidak bisa ditebak dengan wajar. Satu pertanyaan singkat.
 {"do":"chat","kind":"greeting|thanks|other"}
 
