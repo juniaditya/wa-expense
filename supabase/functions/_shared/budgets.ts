@@ -84,9 +84,13 @@ function categoryScore(messageTokens: string[], category: CategoryRecord) {
   return score
 }
 
+function isTotalBudgetRequest(text: string) {
+  return /\b(?:semua|keseluruhan|total)\s+(?:pengeluaran|budget|anggaran)\b|\b(?:budget|anggaran)\s+(?:semua|keseluruhan|total)\b/.test(text)
+}
+
 function findBudgetCategory(message: string, categories: CategoryRecord[]): BudgetMatch {
   const text = normalizeRuleText(message)
-  if (/\b(?:semua|keseluruhan|total)\s+(?:pengeluaran|budget)\b|\bbudget\s+total\b/.test(text)) {
+  if (isTotalBudgetRequest(text)) {
     return { category: null, subcategory: null }
   }
 
@@ -258,6 +262,108 @@ async function confirmPendingBudgetDelete(
   return `🗑️ *Budget dihapus*\n\n${(data.pending_data as any)?.label || 'Budget'}`
 }
 
+async function findMonthlyBudgetId(
+  supabase: AdminClient,
+  account: AccountContext,
+  match: BudgetMatch,
+  range: MonthRange,
+  currency: CurrencyCode,
+): Promise<string | null> {
+  let query = supabase
+    .from('budgets')
+    .select('id')
+    .eq('account_id', account.account.id)
+    .eq('currency_code', currency)
+    .eq('period_type', 'monthly')
+    .eq('period_start', range.start)
+    .eq('period_end', range.end)
+
+  if (match.subcategory) query = query.eq('subcategory_id', match.subcategory.id)
+  else if (match.category) query = query.eq('category_id', match.category.id).is('subcategory_id', null)
+  else query = query.is('category_id', null).is('subcategory_id', null)
+
+  const { data, error } = await query.limit(1).maybeSingle()
+  if (error) throw error
+  return data?.id || null
+}
+
+async function saveMonthlyBudget(
+  supabase: AdminClient,
+  account: AccountContext,
+  args: { match: BudgetMatch; range: MonthRange; currency: CurrencyCode; amount: number },
+): Promise<'created' | 'updated'> {
+  const { match, range, currency, amount } = args
+  const id = await findMonthlyBudgetId(supabase, account, match, range, currency)
+  if (id) {
+    const { error } = await supabase
+      .from('budgets')
+      .update({ amount })
+      .eq('account_id', account.account.id)
+      .eq('id', id)
+    if (error) throw error
+    return 'updated'
+  }
+
+  const { error } = await supabase.from('budgets').insert({
+    account_id: account.account.id,
+    currency_code: currency,
+    category_id: match.category?.id || null,
+    subcategory_id: match.subcategory?.id || null,
+    period_type: 'monthly',
+    period_start: range.start,
+    period_end: range.end,
+    amount,
+  })
+  if (error) throw error
+  return 'created'
+}
+
+function budgetSavedReply(result: 'created' | 'updated', match: BudgetMatch, range: MonthRange, currency: CurrencyCode, amount: number) {
+  return `✅ *Budget ${result === 'updated' ? 'diperbarui' : 'dibuat'}*\n\n*${budgetScopeLabel(match)}*\n${range.label}\n\n*${formatMoney(amount, currency)}*`
+}
+
+const MAX_BUDGET_AMOUNT = 1_000_000_000_000
+
+/** Dashboard mengirim kategori yang dipilih, jadi harus cocok persis. null = semua pengeluaran. */
+async function resolveDashboardBudget(supabase: AdminClient, account: AccountContext, input: Record<string, unknown>) {
+  const month = String(input.month || '')
+  if (!/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) throw new Error('Bulan budget tidak valid.')
+  const currency = String(input.currency || '')
+  if (currency !== 'IDR' && currency !== 'JPY') throw new Error('Mata uang budget tidak valid.')
+
+  const match: BudgetMatch = { category: null, subcategory: null }
+  if (input.category !== null) {
+    const categories = await loadAvailableCategories(supabase, account.account.id)
+    match.category = categories.find((c) => !c.parent_id && c.name === input.category) || null
+    if (!match.category) throw new Error('Kategori budget tidak ditemukan.')
+    if (input.subcategory) {
+      match.subcategory = categories.find((c) => c.parent_id === match.category!.id && c.name === input.subcategory) || null
+      if (!match.subcategory) throw new Error('Subkategori budget tidak ditemukan.')
+    }
+  }
+  const [year, monthNumber] = month.split('-').map(Number)
+  return { match, range: monthRange(year, monthNumber), currency: currency as CurrencyCode }
+}
+
+export async function setBudgetFromDashboard(supabase: AdminClient, account: AccountContext, input: Record<string, unknown>): Promise<string> {
+  const amount = input.amount
+  if (typeof amount !== 'number' || !Number.isInteger(amount) || amount <= 0 || amount > MAX_BUDGET_AMOUNT) {
+    throw new Error('Nominal budget tidak valid.')
+  }
+  const { match, range, currency } = await resolveDashboardBudget(supabase, account, input)
+  const result = await saveMonthlyBudget(supabase, account, { match, range, currency, amount })
+  return budgetSavedReply(result, match, range, currency, amount)
+}
+
+export async function deleteBudgetFromDashboard(supabase: AdminClient, account: AccountContext, input: Record<string, unknown>): Promise<string> {
+  const { match, range, currency } = await resolveDashboardBudget(supabase, account, input)
+  const id = await findMonthlyBudgetId(supabase, account, match, range, currency)
+  if (!id) throw new Error('Budget tidak ditemukan. Muat ulang halaman.')
+  const { error } = await supabase.from('budgets').delete().eq('account_id', account.account.id).eq('id', id)
+  if (error) throw error
+  return `🗑️ *Budget dihapus*\n\n${budgetScopeLabel(match)} · ${range.label}`
+}
+
 export async function handleBudgetCommand(
   supabase: AdminClient,
   account: AccountContext,
@@ -294,45 +400,13 @@ export async function handleBudgetCommand(
       return '⚠️ *Nominal budget belum terbaca*\n\nContoh:\n*buat budget makan 1jt bulan ini*'
     }
 
-    let existingQuery = supabase
-      .from('budgets')
-      .select('id')
-      .eq('account_id', account.account.id)
-      .eq('currency_code', currency)
-      .eq('period_type', 'monthly')
-      .eq('period_start', range.start)
-      .eq('period_end', range.end)
-
-    if (match.subcategory) existingQuery = existingQuery.eq('subcategory_id', match.subcategory.id)
-    else if (match.category) existingQuery = existingQuery.eq('category_id', match.category.id).is('subcategory_id', null)
-    else existingQuery = existingQuery.is('category_id', null).is('subcategory_id', null)
-
-    const { data: existing, error: existingError } = await existingQuery.limit(1).maybeSingle()
-    if (existingError) throw existingError
-
-    if (existing?.id) {
-      const { error } = await supabase
-        .from('budgets')
-        .update({ amount: parsedAmount.amount })
-        .eq('account_id', account.account.id)
-        .eq('id', existing.id)
-      if (error) throw error
-      return `✅ *Budget diperbarui*\n\n*${budgetScopeLabel(match)}*\n${range.label}\n\n*${formatMoney(parsedAmount.amount, currency)}*`
+    if (!match.category && !isTotalBudgetRequest(text)) {
+      const amount = formatMoney(parsedAmount.amount, currency)
+      return `❓ *Budget untuk kategori apa?*\n\nKategorinya belum saya kenali, jadi belum ada yang disimpan.\n\nContoh:\n*buat budget makan ${amount}*\n\nUntuk semua pengeluaran:\n*buat budget total ${amount}*`
     }
 
-    const { error } = await supabase.from('budgets').insert({
-      account_id: account.account.id,
-      currency_code: currency,
-      category_id: match.category?.id || null,
-      subcategory_id: match.subcategory?.id || null,
-      period_type: 'monthly',
-      period_start: range.start,
-      period_end: range.end,
-      amount: parsedAmount.amount,
-    })
-    if (error) throw error
-
-    return `✅ *Budget dibuat*\n\n*${budgetScopeLabel(match)}*\n${range.label}\n\n*${formatMoney(parsedAmount.amount, currency)}*`
+    const result = await saveMonthlyBudget(supabase, account, { match, range, currency, amount: parsedAmount.amount })
+    return budgetSavedReply(result, match, range, currency, parsedAmount.amount)
   }
 
   const rows = await loadBudgets(supabase, account, range, explicitCurrency(message), match)

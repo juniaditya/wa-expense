@@ -1,3 +1,4 @@
+import './finance.css'
 import { Sidebar } from '@/components/sidebar'
 import { getCurrentAccount } from '@/lib/account'
 

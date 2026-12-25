@@ -8,6 +8,7 @@ import { todayYmd } from '../_shared/date.ts'
 import { readReceiptImage, transcribeVoice } from '../_shared/media.ts'
 import { APP } from '../_shared/config.ts'
 import { prepareCorrectionFromDashboard } from '../_shared/corrections.ts'
+import { deleteBudgetFromDashboard, setBudgetFromDashboard } from '../_shared/budgets.ts'
 
 
 const WEB_RATE_LIMIT_PER_MINUTE = 30
@@ -47,6 +48,12 @@ async function mediaObjectSize(
   const row = (data || []).find((item: any) => item.name === filename) as any
   const size = Number(row?.metadata?.size ?? row?.metadata?.contentLength ?? NaN)
   return Number.isFinite(size) ? size : null
+}
+
+const DASHBOARD_ACTIONS: Record<string, string | undefined> = {
+  select_transaction: 'Koreksi transaksi dari Analitik',
+  set_budget: 'Atur budget dari halaman Budget',
+  delete_budget: 'Hapus budget dari halaman Budget',
 }
 
 const cors = {
@@ -137,7 +144,7 @@ Deno.serve(async (req) => {
     const mimeType = String(body?.mimeType || '').trim()
     const transactionId = String(body?.transactionId || '').trim()
 
-    if (!['text', 'image', 'audio', 'select_transaction'].includes(type)) return json({ error: 'Tipe pesan tidak didukung.' }, 400)
+    if (!['text', 'image', 'audio', 'select_transaction', 'set_budget', 'delete_budget'].includes(type)) return json({ error: 'Tipe pesan tidak didukung.' }, 400)
     if (type === 'text' && !text) return json({ error: 'Pesan kosong.' }, 400)
     if (type === 'select_transaction' && !/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(transactionId)) return json({ error: 'Transaction ID tidak valid.' }, 400)
     if (text.length > APP.maxMessageLength()) return json({ error: `Pesan terlalu panjang. Maksimal ${APP.maxMessageLength()} karakter.` }, 400)
@@ -153,6 +160,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    const dashboardAction = DASHBOARD_ACTIONS[type]
     const { data: inbound, error: inboundError } = await supabase
       .from('message_logs')
       .insert({
@@ -162,8 +170,8 @@ Deno.serve(async (req) => {
         provider_message_id: null,
         dedupe_key: `web-in:${crypto.randomUUID()}`,
         direction: 'inbound',
-        message_type: type === 'select_transaction' ? 'text' : type,
-        body: type === 'select_transaction' ? 'Koreksi transaksi dari Analitik' : (text || (type === 'image' ? 'Foto struk' : 'Voice note')),
+        message_type: dashboardAction ? 'text' : type,
+        body: dashboardAction || (text || (type === 'image' ? 'Foto struk' : 'Voice note')),
         payload: { channel: 'web', storage_path: storagePath || null, mime_type: mimeType || null, transaction_id: transactionId || null },
         status: 'processing',
       })
@@ -211,6 +219,10 @@ Deno.serve(async (req) => {
     let reply = ''
     if (type === 'select_transaction') {
       reply = await prepareCorrectionFromDashboard(supabase, account, transactionId)
+    } else if (type === 'set_budget') {
+      reply = await setBudgetFromDashboard(supabase, account, body)
+    } else if (type === 'delete_budget') {
+      reply = await deleteBudgetFromDashboard(supabase, account, body)
     } else {
       const command = await handleKnownCommands(supabase, {
         account,
