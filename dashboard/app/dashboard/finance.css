@@ -192,6 +192,13 @@ body:has(.fx-sheet[open]) { overflow: hidden; }
 .fx-amount { display: flex; align-items: baseline; justify-content: center; gap: 4px; font-size: 34px; font-weight: 750; letter-spacing: -.02em; }
 .fx-amount input { width: 7.2em; min-width: 0; padding: 4px 0; border: 0; border-bottom: 2px solid var(--fx-line); background: none; color: inherit; font: inherit; letter-spacing: inherit; }
 .fx .fx-amount input:focus-visible { outline: 0; border-color: var(--fx-green); }
+.fx-tile > span:not(.fx-ring) svg, .fx-gauge small svg { width: 13px; display: inline; margin: 0 0 -2px 5px; color: var(--fx-green); }
+.fx .fx-switch { width: 100%; min-height: 48px; display: flex; align-items: center; gap: 10px; font-weight: 600; text-align: left; }
+.fx-switch span { flex: 1; }
+.fx-switch i { position: relative; width: 46px; height: 28px; border-radius: 14px; background: #8a9793; transition: background .15s; }
+.fx-switch i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.fx-switch[aria-checked="true"] i { background: var(--fx-green); }
+.fx-switch[aria-checked="true"] i::after { transform: translateX(18px); }
 .fx-range { width: 100%; height: 44px; margin-top: 8px; accent-color: var(--fx-green); }
 
 @media (max-width: 760px) {
