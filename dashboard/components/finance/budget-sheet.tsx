@@ -2,10 +2,11 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { RefreshCw } from 'lucide-react'
+import { Minus, Plus, RefreshCw } from 'lucide-react'
 import { CategoryIcon } from '@/components/finance/category'
 import { Sheet } from '@/components/finance/sheet'
 import { matches, type Spend } from '@/lib/budget'
+import { budgetPresets, budgetStep, stepBudget } from '@/lib/budget-presets'
 import { formatMoney } from '@/lib/format'
 import { compactMoney } from '@/lib/money'
 import { addMonths, monthLabel, MONTHS } from '@/lib/period'
@@ -33,11 +34,10 @@ export function BudgetSheet({ target, month, currency, rows, onClose }: {
     const key = addMonths(month, delta)
     return { key, value: rows.reduce((sum, row) => row.date.startsWith(key) && matches(row, budget) ? sum + row.amount : sum, 0) }
   })
-  const step = currency === 'JPY' ? 1_000 : 50_000
+  const step = budgetStep(currency)
   const peak = Math.max(...history.map((item) => item.value))
-  const average = history.reduce((sum, item) => sum + item.value, 0) / 3
-  const max = Math.ceil(Math.max(step * 20, peak * 2, (target.amount || 0) * 2) / step) * step
-  const [amount, setAmount] = useState(target.amount ?? Math.max(step, Math.round(average / step) * step))
+  const presets = budgetPresets(history.map((item) => item.value), currency, !target.category)
+  const [amount, setAmount] = useState(target.amount ?? presets.find((item) => item.label)?.amount ?? step)
   const [repeat, setRepeat] = useState(target.repeat ?? false)
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -78,7 +78,19 @@ export function BudgetSheet({ target, month, currency, rows, onClose }: {
         <span aria-hidden="true">{currency === 'JPY' ? '¥' : 'Rp'}</span>
         <input inputMode="numeric" value={amount ? amount.toLocaleString('id-ID') : ''} placeholder="0" onChange={(event) => setAmount(Number(event.target.value.replace(/\D/g, '').slice(0, 12)))} />
       </label>
-      <input className="fx-range" type="range" min={0} max={max} step={step} value={Math.min(amount, max)} onChange={(event) => setAmount(Number(event.target.value))} aria-label="Geser nominal budget" aria-valuetext={formatMoney(amount, currency)} />
+      <div className="fx-steps">
+        <button type="button" className="fx-option" disabled={amount <= 0} onClick={() => setAmount(stepBudget(amount, step, -1))} aria-label={`Kurangi ${formatMoney(step, currency)}`}><Minus size={16} aria-hidden="true" /> {compactMoney(step, currency)}</button>
+        <button type="button" className="fx-option" onClick={() => setAmount(stepBudget(amount, step, 1))} aria-label={`Tambah ${formatMoney(step, currency)}`}><Plus size={16} aria-hidden="true" /> {compactMoney(step, currency)}</button>
+      </div>
+      <div className="fx-quick" role="group" aria-label="Pilihan nominal cepat">
+        {[presets.filter((item) => item.label), presets.filter((item) => !item.label)].map((group, index) => group.length ? (
+          <div key={index}>
+            {group.map((item) => (
+              <button type="button" className="fx-option" key={item.amount} aria-pressed={amount === item.amount} onClick={() => setAmount(item.amount)}>{item.label ? <small>{item.label} </small> : null}{compactMoney(item.amount, currency)}</button>
+            ))}
+          </div>
+        ) : null)}
+      </div>
       <button type="button" className="fx-switch" role="switch" aria-checked={repeat} onClick={() => setRepeat(!repeat)}>
         <RefreshCw size={18} aria-hidden="true" /><span>Ulangi tiap bulan</span><i />
       </button>
