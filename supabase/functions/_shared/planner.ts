@@ -30,7 +30,8 @@ AKSI
 {"do":"delete","find":F} = hapus transaksi tersimpan.
 {"do":"budget_set","category":"...","sub":"...","amount":200000,"mode":"set|add|subtract","repeat":true,"month":"YYYY-MM"} = atur budget. category "total" untuk semua pengeluaran. naikin/tambah=add, turunin/kurangi=subtract, "jadi"=set. repeat hanya bila pengulangan tiap bulan disebut (false = berhenti); tanpa nominal, hilangkan amount.
 {"do":"budget_delete","category":"...","month":"YYYY-MM"} = category "semua" bila diminta menghapus seluruh budget.
-{"do":"budget_view","category":"...","month":"YYYY-MM"} = sisa/status budget, termasuk "masih boleh jajan berapa". Hilangkan category untuk semua budget.
+{"do":"budget_view","category":"...","month":"YYYY-MM"} = sisa/status budget. Hilangkan category untuk semua budget.
+{"do":"advise","amount":500000,"item":"Sepatu","category":"...","sub":"...","currency":"IDR","month":"YYYY-MM"} = minta pertimbangan sebelum membeli ("kalau beli sepatu 500rb masih aman?", "cukup gak buat nonton 100rb"). Tidak dicatat. Bila ada barangnya, category wajib seperti record (sepatu -> Belanja & Kebutuhan, Pakaian & Fashion). Beberapa barang = beberapa advise. "Hari ini boleh jajan/belanja berapa" = advise TANPA amount; category hanya bila menyebut kategori tertentu ("boleh ngopi berapa"), "jajan"/"belanja" saja bukan kategori. month hanya bila bulan lain disebut.
 {"do":"currency","currency":"JPY"} = ganti mata uang aktif.
 {"do":"report","metric":M,"from":"YYYY-MM-DD","to":"YYYY-MM-DD","vs_from":"...","vs_to":"...","find":F,"limit":20,"sort":"time_desc|time_asc|amount_desc|amount_asc"} = pertanyaan tentang pengeluaran.
  M: total, count (berapa kali), list (rincian), largest, top_categories, top_merchants, recent, average (rata-rata per hari), compare (from/to = periode yang ditanya, biasanya yang lebih baru; vs_* = pembanding).
@@ -48,7 +49,7 @@ ATURAN
 - Rp: k/rb/ribu = x1.000, jt/juta = x1.000.000. Hanya angka di bawah 1.000 tanpa satuan yang berarti ribuan ("kopi 18" = 18000). Angka 1.000 ke atas sudah rupiah penuh ("3 @3500" = 10500).
 - Patungan: catat hanya bagian pengguna. Jika bagiannya tidak jelas, ask.
 - "jumlah x harga" dikalikan ("2 kopi 18rb-an" = 36000).
-- Rencana atau pengandaian ("kalau beli...", "mau beli...") bukan record. Jika menanyakan aman atau tidak, pakai budget_view.
+- Rencana atau pengandaian ("kalau beli...", "mau beli...") bukan record. Jika menanyakan aman, cukup, atau boleh, pakai advise.
 - Jika ada MENUNGGU dan pesan mengoreksi salah satunya, pakai amend/drop, bukan record atau edit. Pengeluaran baru tetap record.
 - Pertanyaan lanjutan pendek ("yang qris saja") melanjutkan LAPORAN SEBELUMNYA: salin filter dan periodenya, lalu ubah yang diminta.
 - Bulan tanpa tahun = kejadian terakhirnya yang tidak lewat dari hari ini. Rentang bulan: from tanggal 1 bulan pertama, to hari terakhir bulan akhir.

@@ -11,7 +11,8 @@ import { dateRange, todayYmd } from './date.ts'
 import { generateInsights } from './insights.ts'
 import { normalizeRuleText, titleCaseSimple } from './normalize.ts'
 import { runReport } from './reports.ts'
-import { fresh } from './plan-state.ts'
+import { fresh, PLAN_TTL } from './plan-state.ts'
+import { advise } from './advice.ts'
 import { findCategory, findTransactions, namesSub, toRow } from './transactions-find.ts'
 import { describeItem } from './plan-format.ts'
 
@@ -135,6 +136,7 @@ export function parseActions(raws: unknown[], zone: string): Action[] {
       }]
       case 'budget_delete': return [{ do: 'budget_delete', ...scope }]
       case 'budget_view': return [{ do: 'budget_view', ...scope }]
+      case 'advise': return [{ do: 'advise', amount: amountOf(raw.amount) ?? null, item: text(raw.item) || text(raw.merchant), category: text(raw.category), sub: text(raw.sub), currency: scope.currency || undefined, month: scope.month }]
       case 'currency': return scope.currency ? [{ do: 'currency', currency: scope.currency }] : [{ do: 'ask', question: 'Mata uang yang didukung hanya IDR dan JPY. Pakai yang mana?' }]
       case 'report': return [{ do: 'report', query: reportOf(raw, zone) }]
       case 'insight': return [{ do: 'insight' }]
@@ -156,6 +158,7 @@ export type Resolved = {
   select?: PlanState['select']
   target?: PlanState['target']
   report?: PlanState['report']
+  offer?: PlanState['offer']
 }
 
 type Context = {
@@ -198,7 +201,7 @@ function draftOf(fields: Fields & { amount: number }, account: AccountContext, r
   }
 }
 
-async function resolveRecords(supabase: AdminClient, ctx: Context, actions: Array<Extract<Action, { do: 'record' }>>): Promise<PlanItem[]> {
+async function resolveRecords(supabase: AdminClient, ctx: Context, actions: Array<Extract<Action, { do: 'record' }>>): Promise<Array<Extract<PlanItem, { kind: 'record' }>>> {
   const drafts = actions.map((action) => draftOf(action, ctx.account, ctx.message))
   const rules = await Promise.all(drafts.map((draft) =>
     classifyDeterministically(supabase, { accountId: ctx.account.account.id, draft, categories: ctx.categories })))
@@ -317,11 +320,52 @@ export function changeItem(key: string, rows: Row[], set: EditSet | null): PlanI
   return set ? { key, kind: 'edit', rows, set } : { key, kind: 'delete', rows }
 }
 
+type Advise = Extract<Action, { do: 'advise' }>
+
+/** Beberapa barang dalam satu pertanyaan dihitung bersama, bukan seolah-olah dibeli sendiri-sendiri. */
+async function resolveAdvice(supabase: AdminClient, ctx: Context, questions: Advise[], out: Resolved) {
+  const { account, categories } = ctx
+  if (questions.some((q) => q.month !== todayYmd(account.account.timezone).slice(0, 7))) {
+    out.answers.push('💡 Pertimbangan baru bisa dihitung untuk *bulan ini*. Untuk bulan lain, coba *sisa budget bulan depan*.')
+    return
+  }
+  const priced = questions.filter((q): q is Advise & { amount: number } => q.amount !== null)
+  const groups = new Map<CurrencyCode, Array<Advise & { amount: number }>>()
+  for (const q of priced) {
+    const currency = q.currency || account.activeCurrency
+    groups.set(currency, [...(groups.get(currency) || []), q])
+  }
+  const waiting = (currency: CurrencyCode) => [...(ctx.state.plan && fresh(ctx.state.plan.at, PLAN_TTL) ? ctx.state.plan.items : []), ...out.items]
+    .filter((item) => item.kind === 'record' && item.currency === currency).length
+
+  const offers: NonNullable<PlanState['offer']>['items'] = []
+  for (const [currency, list] of groups) {
+    // Kategorinya ditentukan dengan aturan yang sama seperti saat benar-benar dicatat.
+    const items = await resolveRecords(supabase, ctx, list.map((q) => ({ do: 'record', amount: q.amount, item: q.item, category: q.category, sub: q.sub, currency })))
+    const buys = items.flatMap((item) => {
+      offers.push(item)
+      const name = item.merchant || item.item || 'Pembelian ini'
+      return [{ amount: item.amount, label: name, category: item.category?.id || null, sub: item.sub?.id || null }]
+    })
+    out.answers.push(await advise(supabase, account, { buys, about: { category: null, sub: null }, currency, waiting: waiting(currency) }, categories))
+  }
+  if (offers.length && offers.every((item) => item.item || item.merchant)) out.offer = { at: Date.now(), items: offers.map((item, index) => ({ ...item, index })) }
+
+  for (const q of priced.length ? [] : questions.slice(0, 1)) {
+    const scope = findCategory(categories, q.category, q.sub)
+    const currency = q.currency || account.activeCurrency
+    out.answers.push(await advise(supabase, account, { buys: [], about: { category: scope.category?.id || null, sub: scope.sub?.id || null }, currency, waiting: waiting(currency) }, categories))
+  }
+}
+
 export async function resolveActions(supabase: AdminClient, ctx: Context, actions: Action[]): Promise<Resolved> {
   const out: Resolved = { items: [], amends: [], drops: [], answers: [] }
   const { account, categories, state } = ctx
   const records = actions.filter((action) => action.do === 'record')
   if (records.length) out.items.push(...await resolveRecords(supabase, ctx, records))
+
+  const questions = actions.filter((action) => action.do === 'advise')
+  if (questions.length) await resolveAdvice(supabase, ctx, questions, out)
 
   let order = records.length
   for (const action of actions) {

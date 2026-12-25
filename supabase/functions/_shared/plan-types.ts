@@ -55,6 +55,8 @@ export type Action =
   | ({ do: 'budget_set'; amount: number | null; mode: 'set' | 'add' | 'subtract'; repeat: boolean | null } & BudgetScope)
   | ({ do: 'budget_delete' } & BudgetScope)
   | ({ do: 'budget_view' } & BudgetScope)
+  /** Minta pertimbangan. Tidak pernah mencatat apa pun. amount null = "hari ini boleh jajan berapa". */
+  | { do: 'advise'; amount: number | null; item?: string; category?: string; sub?: string; currency?: CurrencyCode; month: string }
   | { do: 'currency'; currency: CurrencyCode }
   | { do: 'report'; query: ReportQuery }
   | { do: 'insight' }
@@ -120,6 +122,8 @@ export type PlanState = {
   /** Transaksi yang dipilih dari halaman Analitik. */
   target?: { at: number; row: Row }
   report?: { at: number; query: ReportQuery }
+  /** Pembelian yang baru ditanyakan, siap dicatat bila jadi dibeli. */
+  offer?: { at: number; items: Array<Extract<PlanItem, { kind: 'record' }>> }
   /** Transaksi dari penyimpanan terakhir, untuk "undo" dan "yang tadi". */
   batch?: string[]
 }

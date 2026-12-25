@@ -5,7 +5,7 @@ import { loadAvailableCategories } from './categories.ts'
 import { handleStaticCommands } from './commands.ts'
 import { AI } from './config.ts'
 import { todayYmd } from './date.ts'
-import { localPlan, plainAmend, plainCurrency, plainRecords, plainReport } from './local-plan.ts'
+import { localPlan, plainAdvice, plainAmend, plainCurrency, plainRecords, plainReport } from './local-plan.ts'
 import { normalizeRuleText } from './normalize.ts'
 import { amendItem, changeItem, executePlan, lastRows, parseActions, readyToEdit, replaces, resolveActions, type Resolved } from './plan-actions.ts'
 import { cardButtons, formatCard, rowLine } from './plan-format.ts'
@@ -149,6 +149,7 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
       select: resolved.select || (changed ? undefined : now.select),
       target: resolved.target || (changed ? undefined : now.target),
       report: resolved.report || now.report,
+      offer: resolved.offer || now.offer,
     }
   })
 
@@ -163,6 +164,11 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
     parts.push(`⏳ *${next.plan.items.length} hal masih menunggu* dan belum disimpan.${web ? '' : ' Balas *YA* atau *BATAL*.'}`)
     buttons = [{ label: 'Lihat', value: 'cek' }, ...cardButtons(next.plan.items).filter((b) => b.value === 'ya' || b.value === 'batal')]
   }
+  if (resolved.offer && !resolved.select) {
+    const { items } = resolved.offer
+    if (!web) parts.push('Jadi beli? Balas *CATAT ITU*, nanti saya tampilkan dulu sebelum disimpan.')
+    buttons = [{ label: items.length > 1 ? `Catat ${items.length} barang` : `Catat ${items[0].merchant || items[0].item}`.slice(0, 40), value: 'catat itu' }, ...(buttons.length ? buttons : [{ label: 'Lihat budget', value: 'lihat budget' }])]
+  }
   if (resolved.select) {
     const pick = choices(resolved.select.rows, resolved.select.set ? 'ubah' : 'hapus', today)
     parts.push(pick.reply)
@@ -173,7 +179,7 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
 
 async function understand(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[]) {
   const { account, message } = req
-  const local = plainAmend(message, account, state, categories) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
+  const local = plainAmend(message, account, state, categories) || plainAdvice(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
   if (local) return { actions: local, provider: null, model: null }
   if (AI.enabled()) {
     try {
@@ -223,6 +229,12 @@ export async function respond(supabase: AdminClient, req: Request): Promise<Repl
       }
       return present(supabase, req, { ...nothing(), items: [changeItem(`${req.messageLogId}:0`, picked, set)] }, [])
     }
+  }
+
+  if (fresh(state.offer?.at) && /^(?:(?:jadi )?(?:catat|beli) itu|jadi(?: beli)?)$|^catat$/.test(text) && !(waiting && text === 'catat')) {
+    const items = state.offer!.items.map((item) => ({ ...item, key: `${req.messageLogId}:${item.index}`, logId: req.messageLogId, date: today }))
+    await changeState(supabase, account, (now) => ({ ...now, offer: undefined }))
+    return present(supabase, req, { ...nothing(), items }, [])
   }
 
   if (waiting) {

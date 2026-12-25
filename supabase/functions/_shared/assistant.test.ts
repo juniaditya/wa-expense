@@ -376,7 +376,7 @@ test('kuota per menit habis sebentar: dicoba lagi, bukan langsung menyerah', asy
   ai([{ do: 'record', amount: 18000, item: 'kopi' }])
   const real = globalThis.fetch
   let calls = 0
-  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => ++calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': '1' } }) : real(...args)) as any
+  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => ++calls <= 2 ? new Response('', { status: 429, headers: { 'retry-after': '1' } }) : real(...args)) as any
   assert.match((await say('ngopi ya tadi 18k')).reply, /Cek dulu/)
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
 })

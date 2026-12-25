@@ -12,14 +12,14 @@ import { fresh } from './plan-state.ts'
 import { namesSub } from './transactions-find.ts'
 
 /** Kata yang membuat kalimat bernominal BELUM TENTU pengeluaran biasa, jadi harus dipahami AI. */
-const NOT_PLAIN = /\b(?:gaji\w*|bonus|thr|pemasukan|masuk|terima|diterima|dapa?e?t|transferan|refund|cashback|ingat\w*|inget\w*|reminder|tiap|setiap|per bulan|rutin|otomatis|patungan|split|bagian\w*|bagi|berdua|bertiga|berempat|budget|anggaran|hapus|buang|delete|hilangkan|batal\w*|undo|semua|ganti|ubah|edit|koreksi|naik\w*|turun\w*|pindah\w*|jadi|harusnya|seharusnya|mestinya|salah|keliru|bukan|kalau|kalo|kl|boleh|bisa|berapa|brp|sisa|total|laporan|rekap|banding\w*|rata|cukup|aman|mau|pengen|rencana|nanti|besok|lusa|utang|hutang|pinjam\w*|minjam\w*|bayarin|target|nabung|tabung\w*|tapi|eh|yang|yg|nomor|no|currency|kurensi|kali|x|biji|orang)\b|[?@*=+]/i
+const NOT_PLAIN = /\b(?:gaji\w*|bonus|thr|pemasukan|masuk|terima|diterima|dapa?e?t|transferan|refund|cashback|ingat\w*|inget\w*|reminder|tiap|setiap|per bulan|rutin|otomatis|patungan|split|bagian\w*|bagi|berdua|bertiga|berempat|budget|anggaran|hapus|buang|delete|hilangkan|batal\w*|undo|semua|ganti|ubah|edit|koreksi|naik\w*|turun\w*|pindah\w*|jadi|harusnya|seharusnya|mestinya|salah|keliru|bukan|kalau|kalo|kl|boleh|bisa|berapa|brp|sisa|total|laporan|rekap|banding\w*|rata|cukup|aman|sanggup|mampu|worth|gimana|gmn|bagaimana|apakah|gak|ga|gk|nggak|ngga|enggak|tidak|sih|depan|mau|pengen|rencana|nanti|besok|lusa|utang|hutang|pinjam\w*|minjam\w*|bayarin|target|nabung|tabung\w*|tapi|eh|yang|yg|nomor|no|currency|kurensi|kali|x|biji|orang)\b|[?@*=+]/i
 
 const MONTH_WORD = /\b(?:jan|feb|mar|apr|mei|jun|jul|agu|agt|sep|okt|nov|des)[a-z]*\b/i
 
 /** Pengeluaran sederhana ("kopi 18k, parkir 5k") tidak perlu AI. Ragu sedikit saja: null. */
 export function plainRecords(message: string, account: AccountContext): Action[] | null {
   const text = normalizeRuleText(message)
-  if (message.length > 300 || NOT_PLAIN.test(text)) return null
+  if (message.length > 300 || NOT_PLAIN.test(text) || /[?]/.test(message)) return null
   const parts = splitTransactionCandidates(message)
   const actions = parts.map((part): Action | null => {
     const amount = parseAmount(part, account.activeCurrency)
@@ -40,6 +40,29 @@ export function plainRecords(message: string, account: AccountContext): Action[]
     }
   })
   return actions.length && actions.every(Boolean) ? actions as Action[] : null
+}
+
+/** "Hari ini boleh jajan berapa" dan "sisa budget" selalu berarti sama, jadi tidak perlu AI. */
+export function plainAdvice(message: string, account: AccountContext): Action[] | null {
+  const text = normalizeRuleText(message).replace(/[?!.,]/g, ' ').replace(/\s+/g, ' ').trim()
+  const month = todayYmd(account.account.timezone).slice(0, 7)
+  if (/^(?:sisa|lihat|cek|status) budget(?: bulan ini)?$/.test(text)) return [{ do: 'budget_view', category: '', month }]
+  const rest = text.replace(/\b(?:hari ini|aku|saya|gue|gw|masih|boleh|bisa|aman|jajan|belanja|habisin|ngabisin|keluar|pakai|pake|berapa|brp|lagi|sih|ya|kak|dong)\b/g, '').trim()
+  return !rest && /\b(?:boleh|bisa|aman)\b/.test(text) && /\b(?:berapa|brp)\b/.test(text) ? [{ do: 'advise', amount: null, month }] : null
+}
+
+/** "Kalau beli sepatu 500rb masih aman?" saat AI tidak tersedia. Ragu sedikit saja: null. */
+function localAdvice(message: string, account: AccountContext): Action[] | null {
+  const text = normalizeRuleText(message)
+  if (!/\b(?:kalau|kalo|kl|mau|pengen|boleh|bisa|sanggup)\b/.test(text) || !/\b(?:aman|cukup|boleh|bisa|sanggup|mampu)\b/.test(text)) return null
+  if (/\b(?:depan|besok|lusa|nanti|dan|sama|cicil\w*|x)\b|[@*]/.test(text)) return null
+  const amount = parseAmount(message, account.activeCurrency)
+  if (!amount || (amount.currencyCode === 'IDR' && !amount.explicitCurrency && amount.amount < 1000)) return null
+  const item = text.replace(normalizeRuleText(amount.matchedText), ' ').replace(/[?!.,]/g, ' ')
+    .replace(/\b(?:kalau|kalo|kl|mau|pengen|boleh|bisa|sanggup|mampu|aman|cukup|masih|budget\w*|anggaran|beli|bayar|harga\w*|seharga|aku|saya|gue|gw|gak|ga|nggak|tidak|apa|apakah|ya|sih|dong|lagi|bulan ini|hari ini|kah|nya|untuk|buat)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim()
+  return !item || item.split(' ').length > 4 || /\d/.test(item) ? null
+    : [{ do: 'advise', amount: amount.amount, item, currency: amount.currencyCode, month: todayYmd(account.account.timezone).slice(0, 7) }]
 }
 
 const PLAIN_REPORT = /^(?:(?:total|berapa|lihat|laporan|rekap)\s+)?(?:pengeluaran|laporan|rekap)?\s*(hari ini|kemarin|minggu ini|bulan ini|bulan lalu|bulan kemarin|tahun ini)(?:\s+(?:berapa|habis berapa|apa saja|apa aja))?$/
@@ -193,8 +216,12 @@ export function localPlan(message: string, account: AccountContext, state: PlanS
   const unsure: Action[] = [{ do: 'ask', question: 'Asisten sedang penuh dan kalimat ini belum bisa saya pahami sendiri, jadi belum ada yang disimpan. Coba kirim lagi semenit lagi, atau tulis satu hal singkat seperti *kopi 18k* atau *pengeluaran bulan ini*.' }]
 
   // Beberapa perintah sekaligus butuh AI; mengambil salah satunya saja bisa salah sasaran.
-  const nominals = message.split(/\s+/).filter(hasAmountLikeToken).length
+  const nominals = Math.max(message.split(/\s+/).filter(hasAmountLikeToken).length, message.match(/\d[\d.,]*\s*(?:k|rb|ribu|jt|juta|yen)\b/gi)?.length || 0)
   if (COMMAND.test(text) && (/\b(?:terus|trus|kemudian|sekalian|habis itu)\b/.test(text) || (looksLikeBudgetCommand(message) && nominals > 1))) return unsure
+
+  const advice = localAdvice(message, account)
+  if (advice) return advice
+  if (/\b(?:kalau|kalo|aman|cukup)\b/.test(text) && nominals) return unsure
 
   if (looksLikeBudgetCommand(message)) {
     const month = resolveMonth(message, zone).start.slice(0, 7)
@@ -206,7 +233,6 @@ export function localPlan(message: string, account: AccountContext, state: PlanS
     if (DELETE.test(text)) return [{ do: 'budget_delete', ...scope, currency: explicitCurrency(message), category: match.category ? scope.category : /\bsemua\b/.test(text) ? 'semua' : scope.category }]
     const repeat = repeatRequest(text)
     if (amount || repeat !== null) {
-      if (/\b(?:kalau|kalo|aman|cukup)\b/.test(text)) return [{ do: 'budget_view', ...scope, currency: null }]
       if (!scope.category) return [{ do: 'ask', question: 'Budget untuk kategori apa? Belum ada yang diubah.' }]
       const mode = /\b(?:naik\w*|tambah\w*)\b/.test(text) ? 'add' : /\b(?:turun\w*|kurang\w*)\b/.test(text) ? 'subtract' : 'set'
       return [{ do: 'budget_set', ...scope, amount: amount?.amount ?? null, mode, repeat }]

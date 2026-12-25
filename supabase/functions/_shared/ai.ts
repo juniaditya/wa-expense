@@ -96,8 +96,10 @@ async function callProvider(
 
     let response = await send()
     // Kuota per menit sering pulih dalam hitungan detik; tunggu sebentar sebelum memakai cadangan.
-    const wait = response.status === 429 ? Number(response.headers.get('retry-after')) : NaN
-    if (wait > 0 && wait <= 6) {
+    for (let left = 10; response.status === 429;) {
+      const wait = Number(response.headers.get('retry-after'))
+      if (!(wait > 0 && wait <= left)) break
+      left -= wait
       await response.body?.cancel()
       await new Promise((resolve) => setTimeout(resolve, wait * 1000 + 200))
       response = await send()
