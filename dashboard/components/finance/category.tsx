@@ -23,6 +23,7 @@ const ICONS: Record<string, LucideIcon> = {
   'Kerja & Usaha': BriefcaseBusiness,
   'Administrasi & Dokumen': FileText,
   'Transfer ke Orang': Send,
+  Lainnya: Tag,
 }
 
 export const MAIN_CATEGORIES = Object.keys(ICONS)

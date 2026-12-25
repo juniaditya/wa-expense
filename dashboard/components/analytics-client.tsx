@@ -25,7 +25,7 @@ export type Tx = {
 }
 export type PreviousTx = Pick<Tx, 'amount' | 'category' | 'payment'>
 
-const REST = 'Lainnya'
+const REST = 'Kategori lain'
 const LIST_STEP = 10
 const MINIMUMS: Record<string, number[]> = {
   IDR: [50_000, 100_000, 250_000, 500_000, 1_000_000],
