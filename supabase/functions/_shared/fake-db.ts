@@ -24,14 +24,19 @@ export function fakeDb(tables: Tables) {
         const added: Row[] = []
         for (const input of [value].flat()) {
           const keys = options.onConflict?.split(',')
-          if (keys && tables[table].some((row) => keys.every((k: string) => row[k] === input[k]))) continue
+          const same = keys && tables[table].find((row) => keys.every((k: string) => row[k] === input[k]))
+          if (same) {
+            if (!options.ignoreDuplicates) added.push(Object.assign(same, structuredClone(input)))
+            continue
+          }
+          if (op === 'insert' && table === 'notification_delivery_log' && tables[table].some((row) => row.account_id === input.account_id && row.event_key === input.event_key)) return { data: null, error: { code: '23505' } }
           if (table === 'conversation_state' && tables[table].some((row) => row.phone_id === input.phone_id)) return { data: null, error: { code: '23505' } }
           const row = { id: `${table}-${++id}`, created_at: new Date(Date.UTC(2026, 11, 25, 0, 0, id)).toISOString(), deleted_at: null, ...structuredClone(input) }
           tables[table].push(row)
           added.push(row)
         }
         writes.push({ table, op, rows: added.length })
-        return { data: added, error: null }
+        return { data: single ? structuredClone(added[0] ?? null) : added, error: null }
       }
       let rows = hits()
       if (op === 'update') {

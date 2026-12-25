@@ -6,7 +6,7 @@ import { maskPhone } from '@/lib/format'
 
 type Phone={id:string;phone_e164:string;label:string|null;is_primary:boolean;is_verified:boolean}
 type Currency={currency_code:string;is_active:boolean}
-type NotificationPrefs={enabled:boolean;budget_alerts:boolean;daily_summary:boolean;daily_summary_hour:number}
+type NotificationPrefs={enabled:boolean;budget_alerts:boolean;daily_summary:boolean;daily_summary_hour:number;weekly_summary:boolean}
 
 function Toggle({checked,onChange,label,description}:{checked:boolean;onChange:(value:boolean)=>void;label:string;description:string}){
   return <label className="settings-toggle-row">
@@ -38,6 +38,7 @@ export function SettingsClient({accountId,initialUsername,initialTimezone,phones
       budget_alerts:notifications.budget_alerts,
       daily_summary:notifications.daily_summary,
       daily_summary_hour:notifications.daily_summary_hour,
+      weekly_summary:notifications.weekly_summary,
       updated_at:new Date().toISOString(),
     },{onConflict:'account_id'})
     setSavingNotifications(false)
@@ -57,13 +58,14 @@ export function SettingsClient({accountId,initialUsername,initialTimezone,phones
         <Toggle checked={notifications.budget_alerts} onChange={value=>setNotifications(v=>({...v,budget_alerts:value}))} label="Peringatan budget" description="Kirim saat budget mencapai 80% dan saat terlampaui."/>
         <Toggle checked={notifications.daily_summary} onChange={value=>setNotifications(v=>({...v,daily_summary:value}))} label="Ringkasan harian" description="Kirim total pengeluaran hari itu satu kali per hari."/>
         {notifications.daily_summary?<div className="settings-summary-time"><label htmlFor="summary-hour">Jam ringkasan</label><select id="summary-hour" className="select" value={notifications.daily_summary_hour} onChange={e=>setNotifications(v=>({...v,daily_summary_hour:Number(e.target.value)}))}>{Array.from({length:24},(_,hour)=><option key={hour} value={hour}>{String(hour).padStart(2,'0')}:00</option>)}</select><small>Mengikuti timezone akun.</small></div>:null}
+        <Toggle checked={notifications.weekly_summary} onChange={value=>setNotifications(v=>({...v,weekly_summary:value}))} label="Rekap mingguan" description="Total seminggu, kategori terbesar, dan sisa budget. Tiap Minggu sekitar pukul 19.00."/>
       </div>
       <button className="btn btn-primary settings-notification-save" type="button" disabled={savingNotifications} onClick={()=>void saveNotifications()}>{savingNotifications?'Menyimpan…':'Simpan notifikasi'}</button>
     </section>
 
     <section className="card panel settings-production-note">
-      <div className="settings-notification-head"><span className="settings-notification-icon"><MessageCircleMore size={18}/></span><div><h2 className="section-title">Cara kerja alert</h2><p className="muted">Alert otomatis bersifat idempotent: event yang sama tidak dikirim dua kali meski scheduler berjalan berulang.</p></div></div>
-      <div className="settings-status-list"><span><Bell size={15}/> Budget 80%</span><span><Bell size={15}/> Budget 100%+</span><span><Bell size={15}/> Ringkasan harian opsional</span></div>
+      <div className="settings-notification-head"><span className="settings-notification-icon"><MessageCircleMore size={18}/></span><div><h2 className="section-title">Cara kerja alert</h2><p className="muted">Tiap hal dikirim satu kali. Tidak ada pesan pukul 21.00–08.00, kecuali ringkasan harian di jam yang kamu pilih. Tambah tagihan rutin lewat chat, misalnya “ingatkan kos 1,5jt tiap tanggal 1”.</p></div></div>
+      <div className="settings-status-list"><span><Bell size={15}/> Budget 80%</span><span><Bell size={15}/> Budget 100%+</span><span><Bell size={15}/> Tagihan rutin, sehari sebelumnya</span><span><Bell size={15}/> Ringkasan harian dan mingguan opsional</span></div>
     </section>
 
     <section className="card panel settings-signout">

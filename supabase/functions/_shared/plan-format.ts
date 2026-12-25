@@ -1,5 +1,6 @@
 import type { CurrencyCode } from './types.ts'
-import type { PlanItem, QuickReply, Row } from './plan-types.ts'
+import type { NotifyKind, PlanItem, QuickReply, Row } from './plan-types.ts'
+import { dayText } from './bills.ts'
 import { shiftYmd } from './date.ts'
 import { dateLabel, formatMoney } from './response-formatters.ts'
 
@@ -20,6 +21,10 @@ export function totalText(rows: Array<{ amount: number; currency: CurrencyCode }
 
 export function rowLine(row: Row, today: string) {
   return `${row.label} · ${formatMoney(row.amount, row.currency)} · ${when(row.date, today)}`
+}
+
+export const NOTIFY_LABEL: Record<NotifyKind, string> = {
+  weekly: 'rekap mingguan', daily: 'ringkasan harian', budget: 'peringatan budget', all: 'semua notifikasi',
 }
 
 type EditSet = Extract<PlanItem, { kind: 'edit' }>['set']
@@ -64,6 +69,14 @@ export function describeItem(item: PlanItem, today: string, done = false): strin
   if (item.kind === 'budget_delete') {
     return `🗑️ Hapus budget ${monthLabel(item.start)}\n   ${item.budgets.map((b) => `${b.label} · ${formatMoney(b.amount, b.currency)}`).join('\n   ')}`
   }
+  if (item.kind === 'bill_set') {
+    const now = `*${formatMoney(item.amount, item.currency)}*`
+    const old = item.before && formatMoney(item.before.amount, item.before.currency)
+    const day = item.before && item.before.day !== item.day ? `tanggal ${item.before.day} → *${dayText(item.day)}*` : dayText(item.day)
+    return `🔔 *${item.name}* · ${old && old !== formatMoney(item.amount, item.currency) ? `${old} → ` : ''}${now}\n   ${[day, item.sub?.name || item.category?.name].filter(Boolean).join(' · ')}\n   Diingatkan sehari sebelumnya lewat WhatsApp`
+  }
+  if (item.kind === 'bill_delete') return `🗑️ Hapus tagihan rutin *${item.name}* · ${formatMoney(item.amount, item.currency)}\n   Catatan pengeluarannya tetap ada`
+  if (item.kind === 'notify') return `${item.on ? '🔔 Nyalakan' : '🔕 Matikan'} *${NOTIFY_LABEL[item.what]}*${item.on && item.what === 'weekly' ? '\n   Tiap Minggu sekitar pukul 19.00 lewat WhatsApp' : ''}`
   return `💱 Mata uang aktif → *${item.currency}*`
 }
 
@@ -75,16 +88,17 @@ function sample(item: PlanItem, today: string) {
 }
 
 const bulk = (items: PlanItem[]) => items.some((item) => (item.kind === 'edit' || item.kind === 'delete') && item.rows.length > 3)
-const deletesOnly = (items: PlanItem[]) => items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete')
+const deletesOnly = (items: PlanItem[]) => items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete' || item.kind === 'bill_delete')
 
 export function formatCard(items: PlanItem[], today: string, web: boolean) {
   const lines = items.map((item, i) => `${items.length > 1 ? `${i + 1}. ` : ''}${describeItem(item, today)}${sample(item, today)}`)
   const records = items.filter((item) => item.kind === 'record')
   const total = records.length > 1 ? `\n\n*Total baru ${totalText(records)}*` : ''
-  const example = records.length ? '*yang pertama 20k*' : '*bukan itu, yang kemarin*'
+  const fix = records.length ? ', misalnya *yang pertama 20k*' : items.some((item) => item.kind === 'bill_set') ? ', misalnya *jadi 450k*'
+    : items.some((item) => item.kind === 'edit' || item.kind === 'delete') ? ', misalnya *bukan itu, yang kemarin*' : ''
   const hint = web
     ? 'Ada yang salah? Tulis saja perbaikannya.'
-    : `Balas *YA* untuk ${deletesOnly(items) ? 'hapus' : 'simpan'} atau *BATAL*.${bulk(items) ? ' *DAFTAR* untuk lihat semua.' : ''}\nAda yang salah? Tulis perbaikannya, misalnya ${example}.`
+    : `Balas *YA* untuk ${deletesOnly(items) ? 'hapus' : 'simpan'} atau *BATAL*.${bulk(items) ? ' *DAFTAR* untuk lihat semua.' : ''}\nAda yang salah? Tulis perbaikannya${fix}.`
   return `📝 *Cek dulu, belum disimpan*\n\n${lines.join('\n\n')}${total}\n\n${hint}`
 }
 

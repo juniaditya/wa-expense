@@ -1,18 +1,20 @@
 import { knownPaymentFromText } from './payment.ts'
 import type { AdminClient } from './supabase.ts'
 import type { AccountContext, CategoryRecord, Classification, CurrencyCode, ParsedDraft } from './types.ts'
-import { type Action, type Fields, type Find, MAX_AMOUNT, type PlanItem, type PlanState, type ReportMetric, type ReportQuery, type Row } from './plan-types.ts'
+import { type Action, type Fields, type Find, MAX_AMOUNT, type PlanItem, type PlanState, type QuickReply, type ReportMetric, type ReportQuery, type Row } from './plan-types.ts'
 import { setActiveCurrency } from './account.ts'
 import { type BudgetMatch, budgetRowLabel, findBudget, loadBudgets, monthRange, saveMonthlyBudget, viewBudgets } from './budgets.ts'
 import { classifyDeterministically, learnKeywordRule, learnMerchantRule } from './classifier.ts'
 import { classifyDraftsWithAi } from './ai.ts'
 import { AI } from './config.ts'
-import { dateRange, todayYmd } from './date.ts'
+import { dateRange, shiftYmd, todayYmd } from './date.ts'
 import { generateInsights } from './insights.ts'
 import { normalizeRuleText, titleCaseSimple } from './normalize.ts'
+import { dateLabel } from './response-formatters.ts'
 import { runReport } from './reports.ts'
 import { fresh, PLAN_TTL } from './plan-state.ts'
 import { advise } from './advice.ts'
+import { billKey, billStatuses, type BillStatus, loadBills, matchBill, suggestionText, viewBills } from './bills.ts'
 import { findCategory, findTransactions, namesSub, toRow } from './transactions-find.ts'
 import { describeItem } from './plan-format.ts'
 
@@ -138,6 +140,19 @@ export function parseActions(raws: unknown[], zone: string): Action[] {
       case 'budget_view': return [{ do: 'budget_view', ...scope }]
       case 'advise': return [{ do: 'advise', amount: amountOf(raw.amount) ?? null, item: text(raw.item) || text(raw.merchant), category: text(raw.category), sub: text(raw.sub), currency: scope.currency || undefined, month: scope.month }]
       case 'currency': return scope.currency ? [{ do: 'currency', currency: scope.currency }] : [{ do: 'ask', question: 'Mata uang yang didukung hanya IDR dan JPY. Pakai yang mana?' }]
+      case 'bill_set': {
+        const name = text(raw.name) || text(raw.item) || text(raw.merchant)
+        const day = Number.isInteger(raw.day) && raw.day >= 1 && raw.day <= 31 ? raw.day as number : undefined
+        return name ? [compact({ do: 'bill_set' as const, name, amount: amountOf(raw.amount), day, category: text(raw.category), sub: text(raw.sub), currency: currencyOf(raw.currency) })]
+          : [{ do: 'ask', question: 'Tagihan apa yang mau diingatkan? Tulis misalnya *ingatkan kos 1,5jt tiap tanggal 1*.' }]
+      }
+      case 'bill_delete': return [{ do: 'bill_delete', name: text(raw.name) || text(raw.item) || '' }]
+      case 'bill_paid': return [{ do: 'bill_paid', name: text(raw.name) || text(raw.item) || '', date: dateOf(raw.date) }]
+      case 'bill_view': return [{ do: 'bill_view' }]
+      case 'notify': {
+        const what = oneOf(raw.what, ['weekly', 'daily', 'budget', 'all'] as const)
+        return what && typeof raw.on === 'boolean' ? [{ do: 'notify', what, on: raw.on }] : []
+      }
       case 'report': return [{ do: 'report', query: reportOf(raw, zone) }]
       case 'insight': return [{ do: 'insight' }]
       case 'unsupported': return [{ do: 'unsupported', what: oneOf(raw.what, ['income', 'reminder', 'recurring', 'export', 'other'] as const) || 'other' }]
@@ -159,6 +174,7 @@ export type Resolved = {
   target?: PlanState['target']
   report?: PlanState['report']
   offer?: PlanState['offer']
+  buttons?: QuickReply[]
 }
 
 type Context = {
@@ -174,8 +190,8 @@ type Context = {
 
 const UNSUPPORTED: Record<Extract<Action, { do: 'unsupported' }>['what'], string> = {
   income: '💡 Ini terlihat seperti *uang masuk*. Saya baru bisa mencatat pengeluaran, jadi tidak saya catat.',
-  reminder: '💡 *Pengingat* belum tersedia, jadi belum ada yang dijadwalkan.',
-  recurring: '💡 *Catat otomatis tiap bulan* belum tersedia. Untuk mencatat bulan ini saja, tulis tanpa *tiap bulan*, misalnya *netflix 54rb*.',
+  reminder: '💡 Pengingat baru ada untuk *tagihan bulanan*, misalnya *ingatkan kos 1,5jt tiap tanggal 1*. Yang lain belum bisa, jadi belum ada yang dijadwalkan.',
+  recurring: '💡 Saya tidak mencatat tanpa persetujuan, tapi bisa *mengingatkan* tiap bulan. Tulis misalnya *ingatkan netflix 54rb tiap tanggal 5*.',
   export: '💡 *Kirim file atau Excel* belum tersedia. Riwayat lengkap ada di halaman Transaksi pada dashboard.',
   other: '💡 Yang itu belum bisa saya lakukan. Ketik *MENU* untuk melihat yang bisa.',
 }
@@ -358,6 +374,62 @@ async function resolveAdvice(supabase: AdminClient, ctx: Context, questions: Adv
   }
 }
 
+async function resolveBill(supabase: AdminClient, ctx: Context, action: Extract<Action, { do: 'bill_set' }>, key: string, out: Resolved) {
+  const { account } = ctx
+  const bills = await loadBills(supabase, account)
+  // Lengkap dengan nominal dan tanggal berarti tagihan sendiri: "kos" tidak boleh menimpa "Kos Adik".
+  const saved = action.amount && action.day ? bills.find((bill) => billKey(bill.name) === billKey(action.name)) : matchBill(bills, action.name, true)
+  // Koreksi atas tagihan yang masih menunggu ("eh tanggal 5") melanjutkan isinya, bukan mulai dari kosong.
+  const live = ctx.state.plan && fresh(ctx.state.plan.at, PLAN_TTL) ? ctx.state.plan.items : []
+  const waiting = live.filter((item) => item.kind === 'bill_set').find((item) => billKey(item.name) === billKey(saved?.name || action.name))
+  // Hanya bulanan. "Ingetin besok" dan "tiap minggu" tidak boleh diam-diam menjadi pengingat bulanan.
+  const said = normalizeRuleText(ctx.message)
+  const monthly = /\b(?:(?:tiap|setiap)(?: awal| akhir)? (?:bulan|tanggal|tgl|\d)|per bulan|bulanan)/.test(said)
+  if (/\b(?:tiap|setiap|per) (?:hari|minggu|pekan|tahun|senin|selasa|rabu|kamis|jumat|sabtu)\b/.test(said) || (!saved && !waiting && !monthly && /\b(?:besok|lusa|nanti|depan)\b/.test(said))) {
+    out.answers.push(UNSUPPORTED.reminder)
+    return
+  }
+  const name = saved?.name || titleCaseSimple(action.name)
+  const amount = action.amount ?? waiting?.amount ?? saved?.amount
+  const day = action.day ?? waiting?.day ?? saved?.day
+  const currency = action.currency || waiting?.currency || saved?.currency || account.activeCurrency
+  if (!amount) { out.answers.push(`❓ Berapa nominal *${name}* per bulan? Tulis misalnya *ingatkan ${billKey(name)} 100rb tiap tanggal ${day || 5}*.`); return }
+  if (!day) { out.answers.push(`❓ *${name}* jatuh tempo tiap tanggal berapa? Tulis misalnya *ingatkan ${billKey(name)} ${amount}${currency === 'JPY' ? ' yen' : ''} tiap tanggal 5*.`); return }
+  const byId = (id: string | null | undefined) => ref(ctx.categories.find((c) => c.id === id) || null)
+  let scope = waiting ? { category: waiting.category, sub: waiting.sub } : { category: byId(saved?.category), sub: byId(saved?.sub) }
+  if (!scope.category || action.category) {
+    const [item] = await resolveRecords(supabase, ctx, [{ do: 'record', amount, item: action.name, category: action.category, sub: action.sub, currency }])
+    if (item.category) scope = { category: item.category, sub: item.sub }
+  }
+  const before = saved ? { amount: saved.amount, currency: saved.currency, day: saved.day } : null
+  out.items.push({ key, kind: 'bill_set', name, amount, currency, day, ...scope, before })
+}
+
+/** Balasan "sudah" atas pengingat. null berarti kalimatnya bukan tentang tagihan rutin. */
+export async function resolvePaid(supabase: AdminClient, ctx: Pick<Context, 'account' | 'categories' | 'message' | 'messageLogId'>, name: string, date?: string, base = 0): Promise<Resolved | null> {
+  const { account, categories } = ctx
+  const today = todayYmd(account.account.timezone)
+  const all = await billStatuses(supabase, account, categories)
+  const out: Resolved = { items: [], amends: [], drops: [], answers: [] }
+  let chosen: BillStatus[]
+  if (name) {
+    const bill = matchBill(all.map((item) => item.bill), name, true)
+    if (!bill) return null
+    chosen = all.filter((item) => item.bill === bill)
+    if (chosen[0].paid) return { ...out, answers: [`✅ *${bill.name}* sudah tercatat tanggal ${dateLabel(chosen[0].paid)}. Tidak saya catat dua kali.`] }
+  } else {
+    chosen = all.filter((item) => item.active && !item.paid && item.due <= shiftYmd(today, 1))
+    if (!chosen.length) return { ...out, answers: ['👌 Tidak ada tagihan rutin yang sedang menunggu dibayar.'] }
+  }
+  const find = (id: string | null) => ref(categories.find((c) => c.id === id) || null)
+  out.items = chosen.map(({ bill }, i) => ({
+    key: `${ctx.messageLogId}:${base + i}`, kind: 'record', logId: ctx.messageLogId, index: base + i, raw: ctx.message,
+    amount: bill.amount, currency: bill.currency, item: bill.name, merchant: null, payment: null, date: date && date <= today ? date : today,
+    category: find(bill.category), sub: find(bill.sub), source: 'manual', confidence: 1, provider: null, model: null,
+  }))
+  return out
+}
+
 export async function resolveActions(supabase: AdminClient, ctx: Context, actions: Action[]): Promise<Resolved> {
   const out: Resolved = { items: [], amends: [], drops: [], answers: [] }
   const { account, categories, state } = ctx
@@ -466,7 +538,29 @@ export async function resolveActions(supabase: AdminClient, ctx: Context, action
     } else if (action.do === 'currency') {
       if (action.currency === account.activeCurrency) out.answers.push(`💱 Mata uang aktif sudah *${action.currency}*.`)
       else out.items.push({ key, kind: 'currency', currency: action.currency })
-    } else if (action.do === 'report') {
+    } else if (action.do === 'bill_set') await resolveBill(supabase, ctx, action, key, out)
+    else if (action.do === 'bill_delete') {
+      // Menyebut waktu berarti catatan pengeluarannya, bukan tagihan rutinnya.
+      if (/\b(?:kemarin|kemaren|tadi|hari ini|barusan|terakhir)\b/.test(normalizeRuleText(ctx.message)) && actions.length === 1) {
+        out.answers.push(`❓ Mau hapus catatannya? Tulis *hapus pengeluaran ${action.name.toLowerCase()} kemarin*. Untuk pengingatnya, tulis *hapus tagihan rutin ${action.name.toLowerCase()}*.`)
+        continue
+      }
+      const bills = await loadBills(supabase, account)
+      const bill = matchBill(bills, action.name)
+      if (bill) out.items.push({ key, kind: 'bill_delete', id: bill.id, name: bill.name, amount: bill.amount, currency: bill.currency })
+      else out.answers.push(bills.length
+        ? `❓ Tagihan rutin mana yang dihapus? Yang ada: ${bills.map((item) => `*${item.name}*`).join(', ')}.`
+        : '🔔 Belum ada tagihan rutin, jadi tidak ada yang dihapus.')
+    } else if (action.do === 'bill_paid') {
+      const paid = await resolvePaid(supabase, ctx, action.name, action.date, order * 100)
+      if (paid) { out.items.push(...paid.items); out.answers.push(...paid.answers) }
+      else out.answers.push(`❓ Berapa nominal untuk *${action.name}*?`)
+    } else if (action.do === 'bill_view') {
+      const { answer, suggestions } = await viewBills(supabase, account, categories)
+      out.answers.push(answer)
+      out.buttons = suggestions.map((item) => ({ label: `Ingatkan ${item.name}`.slice(0, 40), value: suggestionText(item) }))
+    } else if (action.do === 'notify') out.items.push({ key, kind: 'notify', what: action.what, on: action.on })
+    else if (action.do === 'report') {
       out.answers.push(await runReport(supabase, account, action.query, categories))
       out.report = { at: Date.now(), query: action.query }
     } else if (action.do === 'insight') out.answers.push(await generateInsights(supabase, account))
@@ -499,12 +593,22 @@ export function amendItem(item: PlanItem, fields: Fields, categories: CategoryRe
     item.amount = set.amount
     return null
   }
+  if (item.kind === 'bill_set') {
+    if (set.amount) item.amount = set.amount
+    if (set.currency) item.currency = set.currency
+    if (set.date) item.day = Number(set.date.slice(8))
+    if (set.category) { item.category = set.category; item.sub = set.sub || null }
+    if ((set.item || set.merchant) && !item.before) item.name = titleCaseSimple(set.item || set.merchant!)
+    return null
+  }
   return '❓ Bagian itu tidak bisa diubah. Balas *BATAL*, lalu tulis perintahnya lagi.'
 }
 
 /** Perintah baru untuk hal yang sama menggantikan yang lama, supaya daftar tidak berisi dua hal yang bertentangan. */
 export function replaces(next: PlanItem, old: PlanItem): boolean {
   if (next.kind === 'currency') return old.kind === 'currency'
+  if (next.kind === 'notify') return old.kind === 'notify' && old.what === next.what
+  if (next.kind === 'bill_set' || next.kind === 'bill_delete') return (old.kind === 'bill_set' || old.kind === 'bill_delete') && billKey(old.name) === billKey(next.name)
   if (next.kind === 'budget_set' && old.kind === 'budget_set') {
     return next.start === old.start && next.currency === old.currency && next.category?.id === old.category?.id && next.sub?.id === old.sub?.id
   }
@@ -623,6 +727,24 @@ export async function executePlan(
       const { error } = await supabase.from('budgets').delete().eq('account_id', account.account.id).in('id', item.budgets.map((b) => b.id))
       if (error) throw error
       finish(item)
+    } else if (item.kind === 'bill_set') {
+      const { error } = await supabase.from('recurring_bills').upsert({
+        account_id: account.account.id, name: item.name, name_key: billKey(item.name), amount: item.amount, currency_code: item.currency,
+        category_id: item.category?.id || null, subcategory_id: item.sub?.id || null, due_day: item.day, updated_at: new Date().toISOString(),
+      }, { onConflict: 'account_id,name_key' })
+      if (error) throw error
+      finish(item)
+    } else if (item.kind === 'bill_delete') {
+      const { error } = await supabase.from('recurring_bills').delete().eq('account_id', account.account.id).eq('id', item.id)
+      if (error) throw error
+      finish(item)
+    } else if (item.kind === 'notify') {
+      const column = { weekly: 'weekly_summary', daily: 'daily_summary', budget: 'budget_alerts', all: 'enabled' }[item.what]
+      const { data, error } = await supabase.from('notification_preferences').upsert({
+        account_id: account.account.id, [column]: item.on, updated_at: new Date().toISOString(),
+      }, { onConflict: 'account_id' }).select('enabled').single()
+      if (error) throw error
+      finish(item, item.on && data?.enabled === false ? '\n   ⚠️ Notifikasi utama masih mati. Tulis *nyalakan semua notifikasi*.' : '')
     } else {
       await setActiveCurrency(supabase, account.account.id, item.currency)
       finish(item)
