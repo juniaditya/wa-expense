@@ -49,7 +49,7 @@ export function formatAccountCreated(username: string, timeZone: string): string
     `Mulai dengan contoh:\n` +
     `*makan siang 25k qris*\n\n` +
     `Ketik *MENU* kapan saja untuk melihat semua perintah dan contoh.\n` +
-    `Ketik *DASHBOARD* untuk mendapatkan link website WA Expense, tempat kamu bisa melihat riwayat dan analitik.`
+    `📈 Mau lihat grafiknya? Balas *DASHBOARD* untuk link websitenya.`
   )
 }
 
