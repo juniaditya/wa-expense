@@ -260,3 +260,26 @@ test('rekap menyisihkan tagihan yang belum dibayar bulan ini', async () => {
   spend('2026-12-26', 400000, 'Pesta'); db.tables.notification_delivery_log = []
   assert.match((await tick('2026-12-27T19')).messages.at(-1)!, /Budget lewat Rp100\.000/)
 })
+
+test('link dashboard hanya di ringkasan dan rekap, sekali per pesan', async () => {
+  env.DASHBOARD_URL = 'https://contoh.test/'
+  db.tables.accounts[0].auth_user_id = 'u'
+  Object.assign(db.tables.notification_preferences[0], { daily_summary: true, daily_summary_hour: 19, weekly_summary: true })
+  bill('Kos', 1500000, 1); budget(100000); spend('2026-12-27', 90000, 'Makan')
+  const first = (await tick('2026-12-27T09')).messages[0]
+  assert.match(first, /Budget sudah 80%/)
+  assert.doesNotMatch(first, /contoh\.test|DASHBOARD/)
+  const both = (await tick('2026-12-27T19')).messages
+  assert.equal(both.length, 1)
+  assert.match(both[0], /Rekap minggu ini[^]*Ringkasan hari ini[^]*\n\n📈 Lihat grafiknya: https:\/\/contoh\.test$/)
+  assert.equal(both[0].split('contoh.test').length, 2)
+  assert.doesNotMatch((await tick('2026-12-31T09')).messages[0], /contoh\.test/)
+  db.tables.accounts[0].auth_user_id = null
+  spend('2026-12-28', 5000, 'Kopi')
+  const noLogin = (await tick('2026-12-28T19')).messages[0]
+  assert.match(noLogin, /Balas \*DASHBOARD\*$/)
+  assert.doesNotMatch(noLogin, /contoh\.test/)
+  db.tables.accounts[0].auth_user_id = 'u'; env.DASHBOARD_URL = ''
+  spend('2026-12-29', 5000, 'Kopi')
+  assert.match((await tick('2026-12-29T19')).messages[0], /1 transaksi$/)
+})

@@ -5,6 +5,7 @@ import { billStatus, loadBills } from './bills.ts'
 import { loadBudgets } from './budgets.ts'
 import { loadAvailableCategories } from './categories.ts'
 import { shiftYmd } from './date.ts'
+import { NOTIFY } from './notification-config.ts'
 import { dateLabel, formatMoney } from './response-formatters.ts'
 import { findTransactions, type TransactionRow } from './transactions-find.ts'
 
@@ -160,6 +161,13 @@ function billText(pieces: BillPiece[]) {
   return `${[block('Jatuh tempo hari ini', pieces.filter((p) => !p.soon)), block('Jatuh tempo besok', pieces.filter((p) => p.soon))].filter(Boolean).join('\n\n')}\n\n${reply}`
 }
 
+/** Akun tanpa login diarahkan ke perintah yang mengirim link pribadi, bukan ke halaman masuk yang belum bisa dipakai. */
+function dashboardLine(account: AccountContext) {
+  if (!account.account.auth_user_id) return '📈 Mau lihat grafiknya? Balas *DASHBOARD*'
+  const url = NOTIFY.dashboardUrl()
+  return url && `📈 Lihat grafiknya: ${url}`
+}
+
 async function alertAccount(supabase: AdminClient, account: AccountContext, prefs: Prefs, phone: string, send: Send) {
   const { today, hour } = localNow(account.account.timezone)
   const awake = hour >= QUIET_TO && hour < QUIET_FROM
@@ -181,6 +189,7 @@ async function alertAccount(supabase: AdminClient, account: AccountContext, pref
   const ids: string[] = []
   const due: BillPiece[] = []
   const texts: string[] = []
+  let link = ''
   for (const piece of candidates) {
     if (!piece) continue
     // Pengingat hari-H dan H-1 memakai kunci yang sama, jadi yang sudah terkirim tidak diulang.
@@ -189,10 +198,11 @@ async function alertAccount(supabase: AdminClient, account: AccountContext, pref
     ids.push(id)
     if ('line' in piece) due.push(piece)
     else texts.push(piece.text)
+    if (piece.type === 'daily_summary' || piece.type === 'weekly_summary') link = dashboardLine(account)
   }
   if (!ids.length) return 0
   // Yang waktunya bersamaan menjadi satu pesan.
-  const message = [...(due.length ? [billText(due)] : []), ...texts].join('\n\n———\n\n')
+  const message = [...(due.length ? [billText(due)] : []), ...texts].join('\n\n———\n\n') + (link && `\n\n${link}`)
   try {
     await send(phone, message)
   } catch (error) {
@@ -204,7 +214,7 @@ async function alertAccount(supabase: AdminClient, account: AccountContext, pref
 }
 
 export async function runAlerts(supabase: AdminClient, send: Send) {
-  const { data, error } = await supabase.from('accounts').select('id,username,timezone,status').eq('status', 'active')
+  const { data, error } = await supabase.from('accounts').select('id,username,timezone,status,auth_user_id').eq('status', 'active')
   if (error) throw error
   const errors: Array<{ accountId: string; error: string }> = []
   let sent = 0
