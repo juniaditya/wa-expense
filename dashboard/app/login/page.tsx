@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { Suspense } from 'react'
 import { LoginForm } from '@/components/login-form'
 
@@ -12,7 +13,8 @@ export default function LoginPage() {
           <LoginForm />
         </Suspense>
         <p className="muted" style={{ fontSize: 12, marginTop: 18, marginBottom: 0 }}>
-          Belum punya password? Kirim <strong>DASHBOARD</strong> ke bot WhatsApp.
+          Belum punya password? Kirim <strong>DASHBOARD</strong> ke bot WhatsApp.<br />
+          Baru di sini? <Link href="/panduan" style={{ color: 'var(--accent)', fontWeight: 700, textDecoration: 'underline', display: 'inline-block', padding: '12px 0' }}>Lihat panduan</Link>
         </p>
       </section>
     </main>

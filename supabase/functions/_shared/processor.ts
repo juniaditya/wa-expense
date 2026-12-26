@@ -1,11 +1,12 @@
 import type { AdminClient } from './supabase.ts'
 import type { AccountContext, FonntePayload } from './types.ts'
-import { findAccountContextByPhone, registerAccount, consumePhoneLinkCode } from './account.ts'
+import { findAccountContextByPhone, registerAccount, UsernameTakenError, consumePhoneLinkCode } from './account.ts'
 import { attachMessageToAccount, replyAndLog, updateMessageStatus } from './messages.ts'
 import { respond, respondReceipt } from './assistant.ts'
 import { todayYmd } from './date.ts'
 import {
   formatAccountCreated,
+  formatUsernameTaken,
   formatPhoneLinked,
   formatProcessingFailure,
   formatUnregistered,
@@ -40,7 +41,9 @@ function readableError(error: unknown): string {
 
 function registrationUsername(message: string): string | null {
   const match = message.trim().match(/^daftar(?:\s+(.+))?$/i)
-  return match ? String(match[1] || '').trim() || null : null
+  const name = String(match?.[1] || '').trim()
+  // Nama satu huruf ditolak database; lebih baik tampilkan lagi cara daftarnya.
+  return name.length >= 2 ? name : null
 }
 
 function linkCodeFromMessage(message: string): string | null {
@@ -349,10 +352,23 @@ export async function processInboundMessage(
 
       const username = registrationUsername(args.message)
       if (username) {
-        account = await registerAccount(supabase, {
-          username,
-          phoneE164: args.phoneE164,
-        })
+        try {
+          account = await registerAccount(supabase, {
+            username,
+            phoneE164: args.phoneE164,
+          })
+        } catch (error) {
+          if (!(error instanceof UsernameTakenError)) throw error
+          await replyAndLog(supabase, {
+            accountId: null,
+            phoneE164: args.phoneE164,
+            inboundMessageLogId: args.messageLogId,
+            inboxId,
+            message: formatUsernameTaken(username),
+          })
+          await updateMessageStatus(supabase, args.messageLogId, 'processed')
+          return
+        }
         await attachMessageToAccount(supabase, args.messageLogId, account.account.id)
 
         await replyAndLog(supabase, {
@@ -360,10 +376,7 @@ export async function processInboundMessage(
           phoneE164: args.phoneE164,
           inboundMessageLogId: args.messageLogId,
           inboxId,
-          message: formatAccountCreated(
-            account.account.username,
-            account.account.timezone || 'Asia/Jakarta',
-          ),
+          message: formatAccountCreated(account.account.username),
         })
         await updateMessageStatus(supabase, args.messageLogId, 'processed')
         return

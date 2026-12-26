@@ -16,6 +16,11 @@ export const APP = {
   defaultCountryCode: () => env('DEFAULT_COUNTRY_CODE', '62'),
   defaultTimezone: () => env('DEFAULT_TIMEZONE', 'Asia/Jakarta'),
   dashboardUrl: () => requireEnv('DASHBOARD_URL').replace(/\/$/, ''),
+  /** Kosong bila alamat website belum diatur; pesannya tetap terkirim tanpa link. */
+  guideUrl: () => {
+    const url = env('DASHBOARD_URL').replace(/\/$/, '')
+    return url && `${url}/panduan`
+  },
   allowAiSubcategory: () => env('ALLOW_AI_SUBCATEGORY', 'true').toLowerCase() === 'true',
   contextMinutes: () => Number(env('CONTEXT_MINUTES', '10')) || 10,
   maxMessageLength: () => Number(env('MAX_MESSAGE_LENGTH', '4000')) || 4000,

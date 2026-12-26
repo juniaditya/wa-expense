@@ -2,6 +2,7 @@ import type { AdminClient } from './supabase.ts'
 import type { AccountContext } from './types.ts'
 import { createDashboardSetupToken, createPhoneLinkCode } from './account.ts'
 import { APP } from './config.ts'
+import { formatGuide } from './response-formatters.ts'
 import { normalizeRuleText } from './normalize.ts'
 
 const MENU =
@@ -21,7 +22,8 @@ export async function handleStaticCommands(
   message: string,
 ): Promise<string | null> {
   const text = normalizeRuleText(message)
-  if (/^(?:help|menu|bantuan|cara pakai)$/.test(text)) return MENU
+  if (/^(?:help|menu|bantuan|cara pakai)$/.test(text)) return MENU + (APP.guideUrl() ? `\n\n📖 Panduan bergambar: ${APP.guideUrl()}` : '')
+  if (/^(?:panduan|guide|tutorial|cara (?:kerja|pakainya))$/.test(text)) return formatGuide()
 
   if (/^(?:dashboard|buka dashboard|website|web dashboard)$/.test(text)) {
     const dashboardUrl = APP.dashboardUrl()
