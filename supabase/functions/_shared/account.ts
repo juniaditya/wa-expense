@@ -40,6 +40,8 @@ export async function findAccountContextByPhone(
   }
 }
 
+export class UsernameTakenError extends Error {}
+
 export async function registerAccount(
   supabase: AdminClient,
   args: { username: string; phoneE164: string; timezone?: string },
@@ -59,7 +61,7 @@ export async function registerAccount(
 
   if (accountError) {
     if (accountError.code === '23505') {
-      throw new Error('Username tersebut sudah dipakai. Pilih username lain.')
+      throw new UsernameTakenError('Username tersebut sudah dipakai. Pilih username lain.')
     }
     throw accountError
   }

@@ -11,7 +11,7 @@ import { amendItem, changeItem, executePlan, lastRows, parseActions, readyToEdit
 import { cardButtons, formatCard, rowLine } from './plan-format.ts'
 import { changeState, fresh, loadState, PLAN_TTL, SHORT_TTL } from './plan-state.ts'
 import { planWithAi } from './planner.ts'
-import { formatStructuredInputRejected } from './response-formatters.ts'
+import { formatFirstRecord, formatStructuredInputRejected } from './response-formatters.ts'
 import { findTransactions, toRow } from './transactions-find.ts'
 
 type Request = { account: AccountContext; message: string; messageLogId: string; web: boolean }
@@ -59,6 +59,13 @@ function pickRows(text: string, rows: Row[]): Row[] | null {
 const needsRecheck = (plan: NonNullable<PlanState['plan']>) =>
   !fresh(plan.at, SHORT_TTL) && plan.items.some((item) => item.kind !== 'record')
 
+/** Belum pernah ada catatan lain, termasuk yang sudah dihapus. Gagal memeriksa tidak boleh mengganggu balasan. */
+async function isFirstRecord(supabase: AdminClient, account: AccountContext, saved: number) {
+  if (!saved) return false
+  const { data, error } = await supabase.from('transactions').select('id').eq('account_id', account.account.id).limit(saved + 1)
+  return !error && data?.length === saved
+}
+
 async function confirm(supabase: AdminClient, req: Request, state: PlanState): Promise<Reply> {
   const { account } = req
   const unclear = state.plan!.items.filter((item) => item.kind === 'record' && !item.category)
@@ -103,7 +110,8 @@ async function confirm(supabase: AdminClient, req: Request, state: PlanState): P
     ])
   }
   const deleted = items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete' || item.kind === 'bill_delete')
-  return only(`${deleted ? '🗑️ *Terhapus*' : '✅ *Tersimpan*'}\n\n${done.lines.join('\n\n')}`, done.batch.length
+  const welcome = await isFirstRecord(supabase, account, done.batch.length) ? `\n\n${formatFirstRecord(req.web)}` : ''
+  return only(`${deleted ? '🗑️ *Terhapus*' : '✅ *Tersimpan*'}\n\n${done.lines.join('\n\n')}${welcome}`, done.batch.length
     ? [{ label: '↩️ Urungkan', value: 'undo' }, { label: 'Lihat hari ini', value: 'pengeluaran hari ini' }]
     : items.some((item) => item.kind === 'bill_set' || item.kind === 'bill_delete') ? [{ label: 'Lihat tagihan', value: 'daftar tagihan' }]
     : [{ label: 'Lihat bulan ini', value: 'pengeluaran bulan ini' }])

@@ -1,3 +1,4 @@
+import { APP } from './config.ts'
 import type { CurrencyCode } from './types.ts'
 
 export function formatMoney(amount: number, currency: CurrencyCode): string {
@@ -41,29 +42,48 @@ export function formatPhoneLinked(username: string): string {
   )
 }
 
-export function formatAccountCreated(username: string, timeZone: string): string {
+const guide = (label: string) => APP.guideUrl() ? `\n\n📖 ${label}:\n${APP.guideUrl()}` : ''
+
+export function formatAccountCreated(username: string): string {
   return (
-    `✅ *Akun siap*\n\n` +
-    `*${username}*\n` +
-    `IDR · ${timeZone}\n\n` +
-    `Mulai dengan contoh:\n` +
-    `*makan siang 25k qris*\n\n` +
-    `Ketik *MENU* kapan saja untuk melihat semua perintah dan contoh.\n` +
-    `📈 Mau lihat grafiknya? Balas *DASHBOARD* untuk link websitenya.`
+    `✅ *Akun siap, ${username}!*\n\n` +
+    `Coba sekarang, tulis:\n` +
+    `*kopi 18k*\n\n` +
+    `📌 Ketik *MENU* untuk melihat semua pilihannya: catat, tanya pengeluaran, budget, tagihan rutin, dan lainnya.` +
+    guide('Panduan bergambar') +
+    `\n\n📈 Mau lihat grafiknya? Balas *DASHBOARD*`
   )
 }
 
+export function formatUsernameTaken(username: string): string {
+  return `🙏 *Nama ${username} sudah dipakai*\n\nCoba tambah angka atau nama lain:\n*DAFTAR ${username}2*`
+}
+
+/** Sapaan untuk nomor yang belum punya akun. */
 export function formatUnregistered(): string {
   return (
-    `👋 *Nomor belum terdaftar*\n\n` +
-    `Buat akun:\n` +
-    `*DAFTAR username*\n\n` +
-    `Contoh:\n` +
-    `*DAFTAR Juni*\n\n` +
-    `Setelah terdaftar, ketik *MENU* untuk melihat semua perintah.\n` +
-    `Ketik *DASHBOARD* untuk akses dashboard web setelah akun dibuat.\n\n` +
-    `Punya akun dari nomor lain? Buat kode tautkan dari nomor lama, lalu kirim:\n` +
-    `*TAUTKAN KODE*`
+    `👋 *Halo! Saya bantu catat pengeluaranmu lewat chat.*\n\n` +
+    `Tulis "kopi 18k", saya yang rapikan dan hitung.\n\n` +
+    `Mulai dengan balas:\n` +
+    `*DAFTAR namamu*\n` +
+    `Contoh: DAFTAR Rina` +
+    guide('Lihat dulu cara pakainya') +
+    `\n\nSudah punya akun di nomor lain? Ketik *KODE TAUTKAN* di nomor lama, lalu kirim *TAUTKAN* dan kodenya di sini.`
   )
 }
 
+export function formatGuide(): string {
+  const url = APP.guideUrl()
+  return `📖 *Panduan WA Expense*\n\n${url ? `Cara pakai dengan contoh gambar:\n${url}\n\n` : ''}Ketik *MENU* untuk daftar singkatnya di sini.`
+}
+
+/** Hanya setelah catatan pertama tersimpan. */
+export function formatFirstRecord(web: boolean): string {
+  return (
+    `🎉 *Catatan pertamamu tersimpan!*\n\nBerikutnya bisa coba:\n` +
+    `• *pengeluaran hari ini*\n` +
+    `• *budget makan 1jt tiap bulan*\n` +
+    (web ? '' : `• *DASHBOARD* untuk lihat grafiknya\n`) +
+    `• *MENU* untuk pilihan lainnya`
+  )
+}
