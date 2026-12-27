@@ -114,3 +114,25 @@ export function cardButtons(items: PlanItem[]): QuickReply[] {
     { label: '✖️ Batal', value: 'batal' },
   ]
 }
+
+/** Yang baru tersimpan, beserta cara termudah membetulkannya. */
+export function formatSaved(lines: string[], records: Array<{ amount: number; currency: CurrencyCode }>, web: boolean) {
+  const many = lines.length > 1
+  const body = lines.map((line, i) => many ? `${i + 1}. ${line}` : line).join('\n\n')
+  const total = many ? `\n\n*Total ${totalText(records)}*` : ''
+  const hint = web ? 'Salah? Tulis saja perbaikannya.' : `Salah? Tulis *${many ? 'yang pertama 20k' : 'jadi 20k'}* atau *UNDO*.`
+  return `✅ *Tercatat*\n\n${body}${total}\n\n${hint}`
+}
+
+/** Hanya kategorinya yang kurang, jadi hanya itu yang ditanyakan. */
+export function askCategory(items: Array<Extract<PlanItem, { kind: 'record' }>>, mains: string[]): { text: string; buttons: QuickReply[] } {
+  const one = items.length === 1
+  const lines = items.map((item, i) => `${one ? '' : `${i + 1}. `}*${item.merchant || item.item || 'Pengeluaran'}* · *${formatMoney(item.amount, item.currency)}*`)
+  return {
+    text: `❓ *Masuk kategori apa?* Belum disimpan.\n\n${lines.join('\n')}\n\n${one ? `Balas salah satu: ${mains.join(', ')}.` : `Tulis misalnya *nomor 1 ganti ${mains[0]}*. Pilihannya: ${mains.join(', ')}.`}`,
+    buttons: [
+      ...(one ? mains.slice(0, 8).map((name) => ({ label: name, value: name })) : []),
+      { label: '✖️ Batal', value: 'batal' },
+    ],
+  }
+}

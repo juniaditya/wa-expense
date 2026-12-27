@@ -20,7 +20,8 @@ const MONTH_WORD = /\b(?:jan|feb|mar|apr|mei|jun|jul|agu|agt|sep|okt|nov|des)[a-
 export function plainRecords(message: string, account: AccountContext): Action[] | null {
   const text = normalizeRuleText(message)
   if (message.length > 300 || NOT_PLAIN.test(text) || /[?]/.test(message)) return null
-  const parts = splitTransactionCandidates(message)
+  // "sama roti 12rb" melanjutkan pesan sebelumnya; kata sambungnya bukan nama barang.
+  const parts = splitTransactionCandidates(message).map((part) => part.replace(/^\s*(?:(?:sama|dan|terus|trus|lalu|plus|tambah|oh iya|oiya|oh|juga)\s+)+/i, ''))
   const actions = parts.map((part): Action | null => {
     const amount = parseAmount(part, account.activeCurrency)
     const draft = parseLocalDraft(part, account.activeCurrency, account.account.timezone)
@@ -120,11 +121,16 @@ export function localFields(message: string, currency: CurrencyCode, categories:
 }
 
 /** Koreksi pendek terhadap yang sedang ditunggu, tanpa AI. */
-export function plainAmend(message: string, account: AccountContext, state: PlanState, categories: CategoryRecord[]): Action[] | null {
+export function plainAmend(message: string, account: AccountContext, state: PlanState, categories: CategoryRecord[], recent = 0): Action[] | null {
   const text = normalizeRuleText(message).replace(/[.,]$/, '')
   const items = state.plan?.items || []
+  // Jawaban atas "masuk kategori apa?" cukup nama kategorinya.
+  const asked = items.length === 1 && items[0].kind === 'record' && !items[0].category
+  const named = asked ? categories.find((c) => normalizeRuleText(c.name) === text) : null
+  if (named) return [{ do: 'amend', n: 1, category: named.name }]
   const drop = text.match(/^(?:hapus|buang|batal|batalkan|tanpa)\s+(?:nomor|no|yang ke)\s*-?(\d{1,2})$/)
   if (items.length && drop) return [{ do: 'drop', n: Number(drop[1]) }]
+  if (drop && Number(drop[1]) <= recent) return [{ do: 'delete', find: { recent: Number(drop[1]) } }]
 
   const numbered = text.match(/^(?:nomor|no|yang ke)\s*-?(\d{1,2})\s+(?:jadi|harusnya|ganti|ubah)\s+(.+)$/)
   const words: Record<string, number> = { pertama: 1, kedua: 2, ketiga: 3 }
@@ -141,6 +147,7 @@ export function plainAmend(message: string, account: AccountContext, state: Plan
   if (n && items.length) return [{ do: 'amend', n, ...fields }]
   if (!n && items.length === 1) return [{ do: 'amend', n: 1, ...fields }]
   if (!n && !items.length && fresh(state.target?.at)) return [{ do: 'edit', find: { selected: true }, set: fields }]
+  if (!items.length && recent && (n ? n <= recent : recent === 1)) return [{ do: 'edit', find: { recent: n || 1 }, set: fields }]
   return null
 }
 
@@ -229,7 +236,7 @@ export function localReport(message: string, account: AccountContext, categories
 
 const COMMAND = /\b(?:budget|anggaran)\b|(?:hapus|buang|delete|ubah|ganti|pindah|naik|turun)/
 
-/** Aturan sederhana bila AI habis kuota atau gagal. Hasilnya tetap lewat konfirmasi yang sama. */
+/** Aturan sederhana bila AI habis kuota atau gagal. Hasilnya diperlakukan sama seperti hasil AI. */
 export function localPlan(message: string, account: AccountContext, state: PlanState, categories: CategoryRecord[]): Action[] {
   const zone = account.account.timezone
   const text = normalizeRuleText(message)

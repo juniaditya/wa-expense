@@ -8,17 +8,18 @@ import { todayYmd } from './date.ts'
 import { localPlan, plainAdvice, plainAmend, plainBills, plainCurrency, plainRecords, plainReport } from './local-plan.ts'
 import { normalizeRuleText } from './normalize.ts'
 import { amendItem, changeItem, executePlan, lastRows, parseActions, readyToEdit, replaces, resolveActions, resolvePaid, type Resolved } from './plan-actions.ts'
-import { cardButtons, formatCard, rowLine } from './plan-format.ts'
+import { askCategory, cardButtons, formatCard, formatSaved, rowLine } from './plan-format.ts'
 import { changeState, fresh, loadState, PLAN_TTL, SHORT_TTL } from './plan-state.ts'
 import { planWithAi } from './planner.ts'
 import { formatFirstRecord, formatStructuredInputRejected } from './response-formatters.ts'
 import { findTransactions, toRow } from './transactions-find.ts'
 
-type Request = { account: AccountContext; message: string; messageLogId: string; web: boolean }
+type Request = { account: AccountContext; message: string; messageLogId: string; web: boolean; /** Voice note bisa salah dengar, jadi catatannya diperlihatkan dulu. */ review?: boolean }
 
 const YES = 'ya|y|iya|yes|yoi|ok|oke|okay|okey|sip|simpan|lanjut|lanjutkan|konfirmasi|setuju|betul|benar|gas|catat'
 const YES_ONLY = new RegExp(`^(?:${YES})(?: (?:${YES}|saja|aja|dong|deh|semua|semuanya|kak|min))*$`)
 const NO_ONLY = /^(?:batal|batalkan|batalin|cancel|jangan|tidak|nggak|enggak|gak|ga|tidak jadi|nggak jadi|gak jadi|ga jadi)(?: (?:dong|deh|aja|saja|semua))*$/
+const UNDO_WORD = /^(?:batal|batalkan|batalin|cancel|tidak jadi|nggak jadi|gak jadi|ga jadi)(?: (?:dong|deh|aja|saja))*$/
 const SHOWN_CHOICES = 8
 
 const only = (reply: string, quickReplies: QuickReply[] = []): Reply => ({ reply, quickReplies })
@@ -29,8 +30,15 @@ function looksLikeDump(message: string) {
   return message.includes('```') || tableLines >= 2 || (message.length >= 250 && (message.match(/\|/g) || []).length >= 6)
 }
 
-function card(state: PlanState, account: AccountContext, web: boolean): Reply {
+type RecordItem = Extract<PlanItem, { kind: 'record' }>
+const isReady = (item: PlanItem): item is RecordItem => item.kind === 'record' && Boolean(item.direct && item.category)
+
+function card(state: PlanState, account: AccountContext, web: boolean, categories: CategoryRecord[] = []): Reply {
   const items = state.plan!.items
+  if (categories.length && items.every((item): item is RecordItem => item.kind === 'record' && Boolean(item.direct) && !item.category)) {
+    const ask = askCategory(items, categories.filter((c) => !c.parent_id).map((c) => c.name))
+    return only(ask.text, ask.buttons)
+  }
   return only(formatCard(items, todayYmd(account.account.timezone), web), cardButtons(items))
 }
 
@@ -66,6 +74,64 @@ async function isFirstRecord(supabase: AdminClient, account: AccountContext, sav
   return !error && data?.length === saved
 }
 
+/** Jalankan dan catat hasilnya. Yang gagal kembali menunggu, supaya tidak ada yang hilang diam-diam. */
+async function run(supabase: AdminClient, account: AccountContext, items: PlanItem[]) {
+  const done = { keys: new Set<string>(), lines: [] as string[], batch: [] as string[] }
+  let failed = false
+  try {
+    await executePlan(supabase, account, items, done)
+  } catch (error) {
+    failed = true
+    console.error('executePlan failed:', error)
+  }
+  const left = items.filter((item) => !done.keys.has(item.key)).map((item) => item.kind === 'record' ? { ...item, direct: undefined } : item)
+  const onlyRecords = items.every((item) => item.kind === 'record')
+  await changeState(supabase, account, (now) => ({
+    ...now,
+    ...(done.batch.length ? { batch: done.batch, batchAt: Date.now() } : {}),
+    undo: Boolean(done.batch.length && onlyRecords) || undefined,
+    ...(left.length ? { plan: { at: Date.now(), items: [...left, ...(now.plan?.items || [])] } } : {}),
+  }), done.batch.length ? { last_transaction_id: done.batch.at(-1) } : {})
+  return { done, left, failed }
+}
+
+function failure(lines: string[], left: PlanItem[]): Reply {
+  const saved = lines.length ? `Yang sudah tersimpan:\n${lines.join('\n')}\n\n` : ''
+  return only(`⚠️ *${left.length} perubahan belum tersimpan*\n\n${saved}Sisanya masih menunggu. Balas *YA* untuk coba lagi.`, [
+    { label: 'Coba lagi', value: 'ya', tone: 'primary' }, { label: '✖️ Batal', value: 'batal' },
+  ])
+}
+
+const AFTER_SAVE: QuickReply[] = [{ label: '↩️ Urungkan', value: 'undo' }, { label: 'Lihat hari ini', value: 'pengeluaran hari ini' }]
+
+/** Simpan tanpa menunggu persetujuan: pengeluaran yang diketik, atau perbaikan atas yang baru saja dicatat. */
+async function saveNow(supabase: AdminClient, req: Request, items: PlanItem[]): Promise<Reply & { failed: boolean }> {
+  const { done, left, failed } = await run(supabase, req.account, items)
+  if (failed) return { ...failure(done.lines, left), failed }
+  const records = items.filter((item): item is RecordItem => item.kind === 'record')
+  if (!records.length) {
+    const gone = items.every((item) => item.kind === 'delete')
+    return { ...only(`${gone ? '🗑️ *Terhapus*' : '✅ *Diperbaiki*'}\n\n${done.lines.join('\n\n')}`, [{ label: 'Lihat hari ini', value: 'pengeluaran hari ini' }]), failed }
+  }
+  const welcome = await isFirstRecord(supabase, req.account, done.batch.length) ? `\n\n${formatFirstRecord(req.web)}` : ''
+  return { ...only(formatSaved(done.lines, records, req.web) + welcome, AFTER_SAVE), failed }
+}
+
+/** Batalkan penyimpanan terakhir. null bila yang terakhir terjadi bukan penyimpanan, jadi harus ditanyakan dulu. */
+async function undoLast(supabase: AdminClient, req: Request, state: PlanState, ttl: number): Promise<Reply | null> {
+  const { account } = req
+  if (!state.undo || !state.batch?.length || !fresh(state.batchAt, ttl)) return null
+  const rows = (await lastRows(supabase, { account, categories: [], state })).filter((row) => state.batch!.includes(row.id))
+  if (!rows.length) return null
+  const seen = state.rev
+  const claimed = await changeState(supabase, account, (now) => now.rev === seen ? { ...now, batch: undefined, batchAt: undefined, undo: undefined } : null)
+  if (!claimed) return only('✅ Sudah diproses.')
+  const { left, failed } = await run(supabase, account, [changeItem(`${req.messageLogId}:0`, rows, null)])
+  if (failed) return failure([], left)
+  const today = todayYmd(account.account.timezone)
+  return only(`↩️ *Tidak jadi dicatat*\n\n${rows.map((row) => `• ${rowLine(row, today)}`).join('\n')}`, [{ label: 'Lihat hari ini', value: 'pengeluaran hari ini' }])
+}
+
 async function confirm(supabase: AdminClient, req: Request, state: PlanState): Promise<Reply> {
   const { account } = req
   const unclear = state.plan!.items.filter((item) => item.kind === 'record' && !item.category)
@@ -87,32 +153,11 @@ async function confirm(supabase: AdminClient, req: Request, state: PlanState): P
   }
 
   const items = state.plan!.items
-  const done = { keys: new Set<string>(), lines: [] as string[], batch: [] as string[] }
-  let failed: unknown = null
-  try {
-    await executePlan(supabase, account, items, done)
-  } catch (error) {
-    failed = error
-    console.error('executePlan failed:', error)
-  }
-  const left = items.filter((item) => !done.keys.has(item.key))
-  if (left.length || done.batch.length) {
-    await changeState(supabase, account, (now) => ({
-      ...now,
-      ...(done.batch.length ? { batch: done.batch } : {}),
-      ...(left.length ? { plan: { at: Date.now(), items: [...left, ...(now.plan?.items || [])] } } : {}),
-    }), done.batch.length ? { last_transaction_id: done.batch.at(-1) } : {})
-  }
-  if (failed) {
-    const saved = done.lines.length ? `Yang sudah tersimpan:\n${done.lines.join('\n')}\n\n` : ''
-    return only(`⚠️ *${left.length} perubahan belum tersimpan*\n\n${saved}Sisanya masih menunggu. Balas *YA* untuk coba lagi.`, [
-      { label: 'Coba lagi', value: 'ya', tone: 'primary' }, { label: '✖️ Batal', value: 'batal' },
-    ])
-  }
+  const { done, left, failed } = await run(supabase, account, items)
+  if (failed) return failure(done.lines, left)
   const deleted = items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete' || item.kind === 'bill_delete')
   const welcome = await isFirstRecord(supabase, account, done.batch.length) ? `\n\n${formatFirstRecord(req.web)}` : ''
-  return only(`${deleted ? '🗑️ *Terhapus*' : '✅ *Tersimpan*'}\n\n${done.lines.join('\n\n')}${welcome}`, done.batch.length
-    ? [{ label: '↩️ Urungkan', value: 'undo' }, { label: 'Lihat hari ini', value: 'pengeluaran hari ini' }]
+  return only(`${deleted ? '🗑️ *Terhapus*' : '✅ *Tersimpan*'}\n\n${done.lines.join('\n\n')}${welcome}`, done.batch.length ? AFTER_SAVE
     : items.some((item) => item.kind === 'bill_set' || item.kind === 'bill_delete') ? [{ label: 'Lihat tagihan', value: 'daftar tagihan' }]
     : [{ label: 'Lihat bulan ini', value: 'pengeluaran bulan ini' }])
 }
@@ -125,12 +170,13 @@ function listAll(items: PlanItem[], today: string) {
 }
 
 /** Gabungkan hasil ke rencana yang menunggu, lalu susun satu balasan. */
-async function present(supabase: AdminClient, req: Request, resolved: Resolved, categories: CategoryRecord[]): Promise<Reply> {
+async function present(supabase: AdminClient, req: Request, resolved: Resolved, categories: CategoryRecord[], before: Reply[] = []): Promise<Reply> {
   const { account, web } = req
   const today = todayYmd(account.account.timezone)
   const notes: string[] = []
   let changed = false
   let dropped = false
+  let ready: RecordItem[] = []
   const next = await changeState(supabase, account, (now) => {
     notes.length = 0
     changed = dropped = false
@@ -152,8 +198,12 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
       items = [...items.filter((old) => !added.some((item) => replaces(item, old))), ...added]
       changed = true
     }
+    // Yang tadinya hanya kurang kategori kini lengkap: ambil dari daftar tunggu dan simpan.
+    ready = items.filter(isReady)
+    if (ready.length) items = items.filter((item) => !isReady(item))
     return {
       ...now,
+      ...(changed ? { undo: undefined } : {}),
       plan: items.length ? { at: changed ? Date.now() : now.plan!.at, items } : undefined,
       select: resolved.select || (changed ? undefined : now.select),
       target: resolved.target || (changed ? undefined : now.target),
@@ -162,10 +212,11 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
     }
   })
 
-  const parts = [...resolved.answers, ...notes]
+  if (ready.length) before = [...before, await saveNow(supabase, req, ready)]
+  const parts = [...before.map((item) => item.reply), ...resolved.answers, ...notes]
   let buttons: QuickReply[] = []
   if (next?.plan && changed) {
-    const shown = card(next, account, web)
+    const shown = card(next, account, web, categories)
     parts.push(shown.reply)
     buttons = shown.quickReplies
   } else if (dropped) parts.push('✅ Dibuang. Tidak ada lagi yang menunggu.')
@@ -175,9 +226,10 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
   }
   if (resolved.offer && !resolved.select) {
     const { items } = resolved.offer
-    if (!web) parts.push('Jadi beli? Balas *CATAT ITU*, nanti saya tampilkan dulu sebelum disimpan.')
+    if (!web) parts.push('Jadi beli? Balas *CATAT ITU*.')
     buttons = [{ label: items.length > 1 ? `Catat ${items.length} barang` : `Catat ${items[0].merchant || items[0].item}`.slice(0, 40), value: 'catat itu' }, ...(buttons.length ? buttons : [{ label: 'Lihat budget', value: 'lihat budget' }])]
   }
+  if (!buttons.length) buttons = before.at(-1)?.quickReplies || []
   if (resolved.buttons?.length && !buttons.length) buttons = resolved.buttons
   if (resolved.select) {
     const pick = choices(resolved.select.rows, resolved.select.set ? 'ubah' : 'hapus', today)
@@ -187,13 +239,13 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
   return only(parts.join('\n\n') || '❓ Bisa diperjelas maksudnya?', buttons)
 }
 
-async function understand(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[]) {
+async function understand(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[], recent: Row[]) {
   const { account, message } = req
-  const local = plainAmend(message, account, state, categories) || plainAdvice(message, account) || plainBills(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
+  const local = plainAmend(message, account, state, categories, recent.length) || plainAdvice(message, account) || plainBills(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
   if (local) return { actions: local, provider: null, model: null }
   if (AI.enabled()) {
     try {
-      const ai = await planWithAi(supabase, { account, message, messageLogId: req.messageLogId, state, categories })
+      const ai = await planWithAi(supabase, { account, message, messageLogId: req.messageLogId, state, recent, categories })
       const actions = parseActions(ai.actions, account.account.timezone)
       if (actions.length) return { ...ai, actions }
     } catch (error) {
@@ -203,18 +255,46 @@ async function understand(supabase: AdminClient, req: Request, state: PlanState,
   return { actions: localPlan(message, account, state, categories), provider: null, model: null }
 }
 
-async function propose(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[], understood: { actions: Action[]; provider: string | null; model: string | null }) {
-  const resolved = await resolveActions(supabase, {
-    account: req.account, categories, state, message: req.message, messageLogId: req.messageLogId,
-    source: !understood.provider ? 'unknown' : understood.provider === AI.primary()?.name ? 'ai_primary' : 'ai_fallback',
+async function propose(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[], understood: { actions: Action[]; provider: string | null; model: string | null }, recent: Row[] = []) {
+  const ctx = {
+    account: req.account, categories, state, recent, message: req.message, messageLogId: req.messageLogId,
+    source: !understood.provider ? 'unknown' as const : understood.provider === AI.primary()?.name ? 'ai_primary' as const : 'ai_fallback' as const,
     provider: understood.provider, model: understood.model,
-  }, understood.actions)
-  return present(supabase, req, resolved, categories)
+  }
+  if (req.review) return present(supabase, req, await resolveActions(supabase, ctx, understood.actions), categories)
+
+  // Pengeluaran disimpan lebih dulu, supaya jawaban lain di pesan yang sama sudah ikut menghitungnya.
+  const before: Reply[] = []
+  const records = understood.actions.filter((action) => action.do === 'record')
+  const items = (records.length ? await resolveActions(supabase, ctx, records) : nothing()).items.map((item) => ({ ...item, direct: true }) as RecordItem)
+  const ready = items.filter(isReady)
+  if (ready.length) {
+    const saved = await saveNow(supabase, req, ready)
+    before.push(saved)
+    if (saved.failed) return saved
+  }
+  const resolved = await resolveActions(supabase, {
+    ...ctx, base: records.length, state: ready.length ? (await loadState(supabase, req.account)).state : state,
+  }, understood.actions.filter((action) => action.do !== 'record'))
+
+  // Memperbaiki yang baru saja dicatat adalah bagian dari mencatat; yang lebih lama tetap ditanyakan.
+  const just = new Set(recent.map((row) => row.id))
+  const fixes = resolved.items.filter((item) => (item.kind === 'edit' || item.kind === 'delete') && item.rows.every((row) => just.has(row.id)))
+  if (fixes.length) {
+    const saved = await saveNow(supabase, req, fixes)
+    before.push(saved)
+    if (saved.failed) return { ...saved, reply: before.map((item) => item.reply).join('\n\n') }
+  }
+  // "Kos sudah dibayar": satu tagihan berarti jelas maksudnya.
+  const paid = resolved.items.filter((item) => item.kind === 'record')
+  if (paid.length === 1) paid[0].direct = true
+  resolved.items = [...items.filter((item) => !isReady(item)), ...resolved.items.filter((item) => !fixes.includes(item))]
+  return present(supabase, req, resolved, categories, before)
 }
 
 const nothing = (): Resolved => ({ items: [], amends: [], drops: [], answers: [] })
 
-/** Pintu masuk semua pesan teks dan voice note, dari WhatsApp maupun Web Chat. */
+/** Pintu masuk semua pesan teks dan voice note, dari WhatsApp maupun Web Chat. Pengeluaran yang diketik langsung tersimpan. */
 export async function respond(supabase: AdminClient, req: Request): Promise<Reply> {
   const { account, web } = req
   const text = clean(req.message)
@@ -244,15 +324,15 @@ export async function respond(supabase: AdminClient, req: Request): Promise<Repl
   if (fresh(state.offer?.at) && /^(?:(?:jadi )?(?:catat|beli) itu|jadi(?: beli)?)$|^catat$/.test(text) && !(waiting && text === 'catat')) {
     const items = state.offer!.items.map((item) => ({ ...item, key: `${req.messageLogId}:${item.index}`, logId: req.messageLogId, date: today }))
     await changeState(supabase, account, (now) => ({ ...now, offer: undefined }))
-    return present(supabase, req, { ...nothing(), items }, [])
+    return present(supabase, req, { ...nothing(), items: items.map((item) => ({ ...item, direct: !req.review })) }, await loadAvailableCategories(supabase, account.account.id))
   }
 
   if (waiting) {
     const deleting = waiting.items.every((item) => item.kind === 'delete')
     if (YES_ONLY.test(text) || (deleting && /^hapus(?: semua)?$/.test(text)) || /^(?:👍|✅|🆗)+$/u.test(req.message.trim())) return confirm(supabase, req, state)
     if (NO_ONLY.test(text)) {
-      await changeState(supabase, account, (now) => ({ ...now, plan: undefined, target: undefined }))
-      return only('✖️ Dibatalkan. Tidak ada yang disimpan.')
+      await changeState(supabase, account, (now) => ({ ...now, plan: undefined, target: undefined, undo: undefined }))
+      return only('✖️ Dibatalkan. Yang menunggu tadi tidak disimpan.')
     }
     if (/^(?:cek|lihat|tampilkan)$/.test(text)) return card(state, account, web)
     if (/^(?:daftar|lihat daftar|rincian|detail)$/.test(text)) {
@@ -263,8 +343,11 @@ export async function respond(supabase: AdminClient, req: Request): Promise<Repl
       return only(`✏️ Tulis perbaikannya, misalnya:\n• *${waiting.items.length > 1 ? 'nomor 1 jadi 20k' : 'jadi 20k'}*\n• *${waiting.items.length > 1 ? 'buang nomor 2' : 'pakai qris'}*`, [{ label: '✖️ Batal', value: 'batal' }])
     }
   } else if (YES_ONLY.test(text)) {
+    if (!state.plan && state.undo && fresh(state.batchAt)) return only('👌 Sudah tersimpan, tidak perlu balas YA lagi.')
     return only(state.plan ? '⌛ Daftar itu sudah lewat 24 jam, jadi *tidak disimpan*. Kirim lagi kalau masih perlu.' : '👌 Tidak ada yang sedang menunggu disimpan.')
   } else if (NO_ONLY.test(text)) {
+    const undone = UNDO_WORD.test(text) && !state.target ? await undoLast(supabase, req, state, SHORT_TTL) : null
+    if (undone) return undone
     if (state.target) await changeState(supabase, account, (now) => ({ ...now, target: undefined }))
     return only('✖️ Tidak ada yang berubah.')
   }
@@ -278,15 +361,20 @@ export async function respond(supabase: AdminClient, req: Request): Promise<Repl
   const paid = text.match(/^(?:(.+) )?(?:sudah|udah|sdh|udh|lunas)(?: (?:di ?bayar|bayar|lunas|beres|transfer))*(?: (.+))?$/)
   if (paid && !/[?\d]/.test(req.message) && !/\b(?:apa|apakah|belum|kapan|dan)\b/.test(text)) {
     const resolved = await resolvePaid(supabase, { account, categories, message: req.message, messageLogId: req.messageLogId }, (paid[1] || paid[2] || '').replace(/^(?:tagihan|semua)\b ?/, ''))
-    if (resolved) return present(supabase, req, resolved, categories)
+    // Beberapa tagihan sekaligus tetap diperlihatkan dulu: "sudah" belum tentu berarti semuanya.
+    if (resolved) return present(supabase, req, { ...resolved, items: resolved.items.map((item) => item.kind === 'record' ? { ...item, direct: !req.review && resolved.items.length === 1 } : item) }, categories)
   }
   if (/^(?:undo|urungkan|hapus terakhir|batalkan terakhir|batal terakhir|hapus yang tadi|hapus yang terakhir)$/.test(text)) {
+    const undone = await undoLast(supabase, req, state, PLAN_TTL)
+    if (undone) return undone
     const rows = await lastRows(supabase, { account, categories, state })
     return rows.length
       ? present(supabase, req, { ...nothing(), items: [changeItem(`${req.messageLogId}:0`, rows, null)] }, categories)
       : only('Tidak ada transaksi terakhir.')
   }
-  return propose(supabase, req, state, categories, await understand(supabase, req, state, categories))
+  const recent = state.batch?.length && fresh(state.batchAt)
+    ? (await lastRows(supabase, { account, categories, state })).filter((row) => state.batch!.includes(row.id)) : []
+  return propose(supabase, req, state, categories, await understand(supabase, req, state, categories, recent), recent)
 }
 
 export type ReceiptRecord = { amount: number; currency: CurrencyCode; merchant: string | null; item: string | null; payment: string | null; date: string }
@@ -294,7 +382,7 @@ export type ReceiptRecord = { amount: number; currency: CurrencyCode; merchant: 
 /** Foto struk: datanya sudah terbaca, jadi langsung disiapkan untuk dikonfirmasi. */
 export async function respondReceipt(supabase: AdminClient, req: Request, record: ReceiptRecord): Promise<Reply> {
   const [{ state }, categories] = await Promise.all([loadState(supabase, req.account), loadAvailableCategories(supabase, req.account.account.id)])
-  return propose(supabase, req, state, categories, {
+  return propose(supabase, { ...req, review: true }, state, categories, {
     provider: null, model: null,
     actions: [{
       do: 'record', amount: record.amount, currency: record.currency, date: record.date,

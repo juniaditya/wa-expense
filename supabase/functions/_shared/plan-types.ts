@@ -15,6 +15,8 @@ export type Find = {
   to?: string | null
   last?: boolean
   selected?: boolean
+  /** Nomor di daftar yang baru saja dicatat. */
+  recent?: number
   all?: boolean
 }
 
@@ -104,6 +106,8 @@ export type PlanItem = { key: string } & (
     confidence: number | null
     provider: string | null
     model: string | null
+    /** Diketik langsung: tersimpan begitu kategorinya jelas, tanpa menunggu persetujuan. */
+    direct?: boolean
   }
   | { kind: 'edit'; rows: Row[]; set: Omit<Fields, 'category' | 'sub'> & { category?: Ref; sub?: Ref | null } }
   | { kind: 'delete'; rows: Row[] }
@@ -145,6 +149,9 @@ export type PlanState = {
   offer?: { at: number; items: Array<Extract<PlanItem, { kind: 'record' }>> }
   /** Transaksi dari penyimpanan terakhir, untuk "undo" dan "yang tadi". */
   batch?: string[]
+  batchAt?: number
+  /** Hal terakhir yang terjadi adalah penyimpanan itu, jadi "undo" pasti maksudnya. */
+  undo?: boolean
 }
 
 export type QuickReply = { label: string; value: string; tone?: 'default' | 'primary' | 'danger' }

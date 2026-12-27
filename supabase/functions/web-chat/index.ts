@@ -217,7 +217,7 @@ Deno.serve(async (req) => {
       }).eq('id', inboundId)
     }
 
-    const request = { account, message: engineText || 'Foto struk', messageLogId: inboundId, web: true }
+    const request = { account, message: engineText || 'Foto struk', messageLogId: inboundId, web: true, review: type === 'audio' }
     const { reply, quickReplies } = type === 'select_transaction'
       ? await selectTransaction(supabase, account, transactionId)
       : type === 'set_budget'

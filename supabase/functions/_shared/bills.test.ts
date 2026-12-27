@@ -103,18 +103,25 @@ test('jatuh tempo: akhir bulan pendek, kosmetik bukan kos, cicilan kecil bukan p
   assert.equal(billStatus({ ...b, day: 1 }, [], [row('2026-12-28', 950000, 'bayar kos')], '2026-12-31').paid, '2026-12-28')
 })
 
-test('SUDAH membuka kartu, tersimpan sekali, lalu tidak dicatat dua kali', async () => {
+test('SUDAH langsung mencatat satu tagihan, lalu tidak dicatat dua kali', async () => {
   at('2026-12-31T10'); bill('Kos', 1500000, 1); bill('Netflix', 54000, 20)
   spend('2026-12-20', 54000, 'Netflix', '4')
   const { reply } = await say('sudah')
-  assert.match(reply, /belum disimpan[^]*Kos\* · \*Rp1\.500\.000/)
+  assert.match(reply, /Tercatat[^]*Kos\* · \*Rp1\.500\.000/)
   assert.doesNotMatch(reply, /Netflix/)
-  assert.equal(db.tables.transactions.length, 1)
   await say('ya')
   assert.deepEqual(db.tables.transactions.slice(1).map((t: any) => [t.item_description, t.amount, t.category_id, t.occurred_on]), [['Kos', 1500000, '2', '2026-12-31']])
   assert.match((await say('kos sudah dibayar')).reply, /sudah tercatat/)
   assert.match((await say('sudah')).reply, /Tidak ada tagihan/)
   assert.equal(calls, 0)
+})
+
+test('SUDAH untuk beberapa tagihan sekaligus tetap diperlihatkan dulu', async () => {
+  at('2026-12-31T10'); bill('Kos', 1500000, 1); bill('Wifi', 300000, 1)
+  assert.match((await say('sudah')).reply, /belum disimpan[^]*Kos[^]*Wifi/)
+  assert.equal(db.tables.transactions.length, 0)
+  assert.match((await say('batal')).reply, /Dibatalkan/)
+  assert.match((await say('sudah wifi')).reply, /Tercatat[^]*Wifi/)
 })
 
 test('"sudah" dengan nominal, pertanyaan, atau hal lain tidak dianggap balasan pengingat', async () => {

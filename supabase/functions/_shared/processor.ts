@@ -263,6 +263,7 @@ async function processWhatsappMedia(
         message: transcript,
         messageLogId: args.messageLogId,
         web: false,
+        review: true,
       })).reply
     }
 
