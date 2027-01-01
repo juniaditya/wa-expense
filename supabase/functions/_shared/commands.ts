@@ -10,9 +10,10 @@ const MENU =
   `Tulis seperti chat biasa, boleh beberapa hal sekaligus. Pengeluaran langsung tersimpan. Salah? Tulis *jadi 20k* atau *UNDO*.\n\n` +
   `➕ *Catat*\n• kopi 18k, bensin 50k qris\n• ramen 1500 yen kemarin\n• foto struk atau voice note\n\n` +
   `📊 *Tanya*\n• pengeluaran Juli sampai Desember\n• berapa kali beli kopi bulan ini\n• rata-rata makan per hari\n• bandingkan makan Oktober dan November\n• lalu lanjut: yang qris saja\n\n` +
+  `🔍 *Analisis*\n• analisis makanan bulan ini\n• barang termahal bulan ini\n• kenapa bulan ini naik\n• cara hemat paling terasa\n• weekend vs hari biasa\n• perkiraan akhir bulan\n\n` +
   `✏️ *Ubah dan hapus*\n• bensin kemarin harusnya 48k\n• semua grab bulan ini jadi Transportasi\n• hapus makan kemarin\n• undo\n\n` +
   `🎯 *Budget*\n• budget makan 1jt tiap bulan\n• naikin budget makan 200rb\n• sisa budget makan\n• kalau beli sepatu 500rb masih aman?\n• hari ini boleh jajan berapa\n\n` +
-  `🔔 *Tagihan dan rekap*\n• ingatkan kos 1,5jt tiap tanggal 1\n• daftar tagihan\n• nyalakan rekap mingguan\n\n` +
+  `🔔 *Tagihan dan rekap*\n• ingatkan kos 1,5jt tiap tanggal 1\n• daftar tagihan\n• nyalakan rekap mingguan\n• matikan saran\n\n` +
   `⚙️ *Lainnya*\n• insight\n• ganti mata uang yen\n• dashboard · atur password\n• kode tautkan`
 
 /** Perintah tetap yang tidak mengubah catatan keuangan. */

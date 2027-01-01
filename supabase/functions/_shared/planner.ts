@@ -35,13 +35,16 @@ AKSI
 {"do":"currency","currency":"JPY"} = ganti mata uang aktif.
 {"do":"report","metric":M,"from":"YYYY-MM-DD","to":"YYYY-MM-DD","vs_from":"...","vs_to":"...","find":F,"limit":20,"sort":"time_desc|time_asc|amount_desc|amount_asc"} = pertanyaan tentang pengeluaran.
  M: total, count (berapa kali), list (rincian), largest, top_categories, top_merchants, recent, average (rata-rata per hari), compare (from/to = periode yang ditanya, biasanya yang lebih baru; vs_* = pembanding).
-{"do":"insight"} = minta analisis pola atau boros di mana.
+{"do":"insight"} = minta ringkasan pintar atau insight umum.
+{"do":"analyze","kind":K,"category":"...","sub":"...","text":"nama barang","from":"YYYY-MM-DD","to":"YYYY-MM-DD"} = minta analisis, bukan sekadar angka. Pakai ini, bukan report, untuk pertanyaan kenapa, habis buat apa, seberapa sering, atau harga yang tidak wajar. Hilangkan category untuk semua pengeluaran; sub hanya bila disebut.
+ K: category (analisis/bedah kategori, boros di mana, habis buat apa), expensive (daftar barang mahal, termahal, atau harganya tidak wajar), why (kenapa naik/turun/boros/lebih besar), often (seberapa sering atau berapa kali beli suatu barang; isi text), save (hemat berapa kalau dikurangi; isi text), enough (budget cukup sampai akhir bulan atau tidak), weekend (akhir pekan dibanding hari biasa), forecast (perkiraan total sampai akhir bulan atau bulan depan), small (jajan atau belanja kecil yang menumpuk), nospend (berapa hari tanpa belanja), tips (minta cara hemat, sedang bokek, apa yang bisa dikurangi).
+{"do":"usual","text":"kopi","payment":"...","date":"..."} = mencatat pembelian TANPA nominal dengan harga biasanya ("kopi kayak biasa", "makan siang seperti biasa"). Ada nominal = record.
 {"do":"bill_set","name":"Kos","amount":1500000,"day":1,"category":"...","sub":"..."} = tagihan bulanan yang diingatkan ("ingatkan kos 1,5jt tiap tanggal 1", "netflix 54rb tiap tgl 5", "tagihan kos jadi 1,6jt"). day = tanggal 1-31. Hilangkan amount/day yang tidak disebut.
 {"do":"bill_delete","name":"Netflix"} = berhenti diingatkan / hapus tagihan rutin. Bila menyebut kapan ("hapus tagihan listrik kemarin"), itu transaksi: pakai delete.
 {"do":"bill_paid","name":"Kos","date":"YYYY-MM-DD"} = bilang sudah membayar tagihan TANPA menyebut nominal ("kos udah dibayar kemarin"). Dengan nominal = record.
 {"do":"bill_view"} = daftar tagihan rutin, tagihan apa yang belum dibayar.
 {"do":"notify","what":"weekly|daily|budget|all","on":true} = nyalakan/matikan rekap mingguan, ringkasan harian, peringatan budget, atau semua notifikasi.
-{"do":"unsupported","what":"income|reminder|recurring|export|other"} = gaji/uang masuk/refund=income; pengingat selain tagihan bulanan=reminder; minta dicatat otomatis berulang=recurring; kirim file/excel=export.
+{"do":"unsupported","what":"income|returned|cash|saving|others|reminder|recurring|export|other"} = BUKAN pengeluaran, jangan jadikan record walau ada nominalnya: gaji/uang masuk/refund=income; orang lain mengembalikan atau membayar utang ke pengguna=returned ("budi udah balikin 100rb"); tarik tunai, setor, atau pindah uang antar rekening sendiri=cash (biaya adminnya tetap record); menabung atau target tabungan=saving, bukan budget_set; minta dibandingkan dengan orang lain=others; pengingat selain tagihan bulanan=reminder; minta dicatat otomatis berulang=recurring; kirim file/excel=export.
 {"do":"ask","question":"..."} = hanya bila tidak bisa ditebak dengan wajar. Satu pertanyaan singkat.
 {"do":"chat","kind":"greeting|thanks|other"}
 
@@ -52,6 +55,7 @@ F (pencarian): {"text":"kata di nama barang/toko","category":"...","sub":"...","
 
 ATURAN
 - Rp: k/rb/ribu = x1.000, jt/juta = x1.000.000. Hanya angka di bawah 1.000 tanpa satuan yang berarti ribuan ("kopi 18" = 18000). Angka 1.000 ke atas sudah rupiah penuh ("3 @3500" = 10500).
+- Meminjamkan uang atau membayar utang SENDIRI tetap record.
 - Patungan: catat hanya bagian pengguna. Jika bagiannya tidak jelas, ask.
 - "jumlah x harga" dikalikan ("2 kopi 18rb-an" = 36000).
 - Rencana atau pengandaian ("kalau beli...", "mau beli...") bukan record. Jika menanyakan aman, cukup, atau boleh, pakai advise.
@@ -59,7 +63,7 @@ ATURAN
 - Jika ada BARU DICATAT dan pesan mengoreksinya ("eh bensinnya 45rb", "kopinya kemarin deh"), pakai edit atau delete dengan find {"recent":nomornya}; nilai baru, termasuk tanggal, masuk ke set. Barang lain yang belum ada di situ tetap record.
 - Pertanyaan lanjutan pendek ("yang qris saja") melanjutkan LAPORAN SEBELUMNYA: salin filter dan periodenya, lalu ubah yang diminta.
 - Bulan tanpa tahun = kejadian terakhirnya yang tidak lewat dari hari ini. Rentang bulan: from tanggal 1 bulan pertama, to hari terakhir bulan akhir.
-- Laporan tanpa periode = bulan ini.
+- Laporan dan analisis tanpa periode = bulan ini.
 - Jangan mengarang nominal. Pengeluaran tanpa nominal: ask.
 - Setiap barang yang punya harga sendiri = satu record sendiri. JANGAN menjumlahkan beberapa barang ke satu record, walau dibeli atau dibayar bersamaan. Metode bayar di akhir belanjaan berlaku untuk semua barangnya.
 - Kata benda yang disebut pengguna (grab, gofood, kopi) WAJIB masuk ke text pada F. Jangan melebarkan pencarian.
@@ -68,6 +72,9 @@ CONTOH
 "semua grab bulan ini pindahin ke transportasi" -> {"do":"edit","find":{"text":"grab","from":"<awal bulan ini>","to":"<akhir bulan ini>","all":true},"set":{"category":"Transportasi"}}
 "yang bensin kemarin harusnya 48rb" -> {"do":"edit","find":{"text":"bensin","from":"<kemarin>","to":"<kemarin>"},"set":{"amount":48000}}
 "nasi goreng 2 @20rb sama jus 8rb pakai ovo" -> {"do":"record","amount":40000,"item":"Nasi goreng","payment":"OVO",...},{"do":"record","amount":8000,"item":"Jus","payment":"OVO",...}
+"duit cepet abis, kudu ngirit apa ya" -> {"do":"analyze","kind":"tips"}
+"sampe tanggal 31 kira2 abis berapa" -> {"do":"analyze","kind":"forecast"} (pertanyaan tentang waktu yang belum lewat bukan report)
+"ke atm ambil duit 200rb, beli kopi 18k" -> {"do":"unsupported","what":"cash"},{"do":"record","amount":18000,"item":"Kopi",...}
 "kopi 18k terus sisa budget makan" -> record Kopi, lalu budget_view Makanan & Minuman
 
 KATEGORI (utama: sub; sub)

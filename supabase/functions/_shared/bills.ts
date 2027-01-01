@@ -21,7 +21,7 @@ export type BillStatus = { bill: Bill; due: string; paid: string | null; active:
 /** Transaksi mulai 14 hari sebelum jatuh tempo dihitung untuk tagihan itu. */
 const EARLY = 14
 
-const words = (value: string) => normalizeRuleText(value).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean)
+export const words = (value: string) => normalizeRuleText(value).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean)
 export const billKey = (name: string) => words(name).join(' ')
 
 export async function loadBills(supabase: AdminClient, account: AccountContext): Promise<Bill[]> {

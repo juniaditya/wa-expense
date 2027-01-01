@@ -1,7 +1,7 @@
 import { knownPaymentFromText } from './payment.ts'
 import type { AdminClient } from './supabase.ts'
 import type { AccountContext, CategoryRecord, Classification, CurrencyCode, ParsedDraft } from './types.ts'
-import { type Action, type Fields, type Find, MAX_AMOUNT, type PlanItem, type PlanState, type QuickReply, type ReportMetric, type ReportQuery, type Row } from './plan-types.ts'
+import { type Action, type Ask, type Fields, type Find, MAX_AMOUNT, type PlanItem, type PlanState, type QuickReply, type ReportMetric, type ReportQuery, type Row } from './plan-types.ts'
 import { setActiveCurrency } from './account.ts'
 import { type BudgetMatch, budgetRowLabel, findBudget, loadBudgets, monthRange, saveMonthlyBudget, viewBudgets } from './budgets.ts'
 import { classifyDeterministically, learnKeywordRule, learnMerchantRule } from './classifier.ts'
@@ -13,7 +13,8 @@ import { normalizeRuleText, titleCaseSimple } from './normalize.ts'
 import { dateLabel } from './response-formatters.ts'
 import { runReport } from './reports.ts'
 import { fresh, PLAN_TTL } from './plan-state.ts'
-import { advise } from './advice.ts'
+import { type About, analyze } from './analysis.ts'
+import { advise, monthOf } from './advice.ts'
 import { billKey, billStatuses, type BillStatus, loadBills, matchBill, suggestionText, viewBills } from './bills.ts'
 import { findCategory, findTransactions, namesSub, toRow } from './transactions-find.ts'
 import { describeItem } from './plan-format.ts'
@@ -84,6 +85,8 @@ function findOf(value: unknown): Find {
   })
 }
 
+const KINDS: Ask['kind'][] = ['category', 'expensive', 'why', 'often', 'save', 'enough', 'weekend', 'forecast', 'small', 'nospend', 'tips']
+const WHATS = ['income', 'returned', 'cash', 'saving', 'others', 'reminder', 'recurring', 'export', 'other'] as const
 const METRICS: ReportMetric[] = ['total', 'count', 'list', 'largest', 'top_categories', 'top_merchants', 'recent', 'average', 'compare']
 
 export function reportOf(raw: Raw, zone: string): ReportQuery {
@@ -155,8 +158,19 @@ export function parseActions(raws: unknown[], zone: string): Action[] {
         return what && typeof raw.on === 'boolean' ? [{ do: 'notify', what, on: raw.on }] : []
       }
       case 'report': return [{ do: 'report', query: reportOf(raw, zone) }]
+      case 'analyze': {
+        const kind = oneOf(raw.kind, KINDS)
+        const { from, to, find } = reportOf({ from: raw.from, to: raw.to, find: raw }, zone)
+        if (!kind) return []
+        if ((kind === 'often' || kind === 'save') && !find.text && !find.category) return [{ do: 'ask', question: 'Barang apa yang mau dianalisis? Tulis misalnya *seberapa sering beli kopi*.' }]
+        return [compact({ do: 'analyze' as const, kind, category: find.category || undefined, sub: find.sub || undefined, text: find.text || undefined, currency: find.currency || undefined, from, to })]
+      }
+      case 'usual': {
+        const name = text(raw.text) || text(raw.item) || text(raw.merchant)
+        return name ? [compact({ do: 'usual' as const, text: name, payment: paymentOf(raw.payment), date: dateOf(raw.date) })] : []
+      }
       case 'insight': return [{ do: 'insight' }]
-      case 'unsupported': return [{ do: 'unsupported', what: oneOf(raw.what, ['income', 'reminder', 'recurring', 'export', 'other'] as const) || 'other' }]
+      case 'unsupported': return [{ do: 'unsupported', what: oneOf(raw.what, WHATS) || 'other' }]
       case 'ask': return [{ do: 'ask', question: text(raw.question, 300) || 'Bisa diperjelas maksudnya?' }]
       case 'chat': return [{ do: 'chat', kind: oneOf(raw.kind, ['greeting', 'thanks', 'other'] as const) || 'other' }]
       default: return []
@@ -176,6 +190,8 @@ export type Resolved = {
   report?: PlanState['report']
   offer?: PlanState['offer']
   buttons?: QuickReply[]
+  /** Yang dibahas jawaban ini, dasar pilihan analisis berikutnya. */
+  about?: About
 }
 
 type Context = {
@@ -195,6 +211,10 @@ type Context = {
 
 const UNSUPPORTED: Record<Extract<Action, { do: 'unsupported' }>['what'], string> = {
   income: '💡 Ini terlihat seperti *uang masuk*. Saya baru bisa mencatat pengeluaran, jadi tidak saya catat.',
+  returned: '💡 Ini terlihat seperti *uang yang kembali* ke Anda, jadi tidak saya catat sebagai pengeluaran.\n\nPinjamannya dulu tercatat? Hapus supaya totalnya pas, misalnya *hapus pinjaman budi*.',
+  cash: '💡 *Tarik tunai* bukan pengeluaran, uangnya hanya pindah ke dompet. Catat saat dibelanjakan, supaya tidak terhitung dua kali.\n\nAda biayanya? Tulis *biaya admin 7500*.',
+  saving: '💡 *Target tabungan* belum tersedia, jadi belum ada yang saya simpan. Uang yang ditabung juga bukan pengeluaran.\n\nSaya bisa bantu cari yang bisa dihemat.',
+  others: '💡 Saya tidak bisa membandingkan dengan orang lain. Yang bisa saya lihat hanya catatan Anda sendiri.',
   reminder: '💡 Pengingat baru ada untuk *tagihan bulanan*, misalnya *ingatkan kos 1,5jt tiap tanggal 1*. Yang lain belum bisa, jadi belum ada yang dijadwalkan.',
   recurring: '💡 Saya belum bisa mencatat otomatis berulang, tapi bisa *mengingatkan* tiap bulan. Tulis misalnya *ingatkan netflix 54rb tiap tanggal 5*.',
   export: '💡 *Kirim file atau Excel* belum tersedia. Riwayat lengkap ada di halaman Transaksi pada dashboard.',
@@ -576,8 +596,38 @@ export async function resolveActions(supabase: AdminClient, ctx: Context, action
     else if (action.do === 'report') {
       out.answers.push(await runReport(supabase, account, action.query, categories))
       out.report = { at: Date.now(), query: action.query }
-    } else if (action.do === 'insight') out.answers.push(await generateInsights(supabase, account))
-    else if (action.do === 'unsupported') out.answers.push(UNSUPPORTED[action.what])
+      const { find, from, to } = action.query
+      // Pertanyaan yang disaring nama barang atau metode bayar tidak sama cakupannya dengan analisis.
+      if (!find.text && !find.payment && from.slice(0, 7) === to.slice(0, 7) && from.endsWith('-01') && to === monthOf(from).end) {
+        out.about = { category: find.category || null, sub: find.sub, currency: find.currency || undefined, from, to }
+      }
+    } else if (action.do === 'analyze') {
+      const { do: _do, ...ask } = action
+      if (ask.kind === 'forecast' && /\bbulan depan\b/i.test(ctx.message)) {
+        const next = monthOf(todayYmd(account.account.timezone), 1)
+        Object.assign(ask, { from: next.start, to: next.end })
+      }
+      // "analisis makan" kadang dibaca AI sebagai "Makan di Luar", yang tidak pernah disebut pengguna.
+      if (ask.category && ask.sub && !namesSub(ctx.message, ask.category, ask.sub)) ask.sub = undefined
+      let result = await analyze(supabase, account, ask, categories)
+      // Kategori yang hanya terbawa dari obrolan sebelumnya dan ternyata kosong tidak dipakai.
+      const said = normalizeRuleText(ctx.message)
+      const named = normalizeRuleText(`${ask.category || ''} ${ask.sub || ''}`).split(/[^a-z]+/).some((word) => word.length > 3 && said.includes(word.slice(0, 5)))
+      if (result.empty && ask.category && !ask.text && !named) {
+        ask.category = ask.sub = undefined
+        result = await analyze(supabase, account, ask, categories)
+      }
+      out.answers.push(result.answer)
+      out.about = { category: ask.category || null, sub: ask.sub, text: ask.text, currency: result.ask.currency, from: result.ask.from, to: result.ask.to, shown: ask.kind }
+    } else if (action.do === 'insight') {
+      out.answers.push(await generateInsights(supabase, account))
+      out.about = { category: null }
+    }
+    else if (action.do === 'unsupported') {
+      out.answers.push(UNSUPPORTED[action.what])
+      if (action.what === 'saving') out.about = { category: null, prefer: 'tips' }
+      if (action.what === 'others') out.about = { category: null, prefer: 'why' }
+    }
     else if (action.do === 'ask') out.answers.push(`❓ ${action.question}`)
     else if (action.do === 'chat') out.answers.push(CHAT[action.kind])
   }

@@ -45,6 +45,19 @@ export type ReportQuery = {
   sort: 'time_desc' | 'time_asc' | 'amount_desc' | 'amount_asc'
 }
 
+/** Analisis yang bisa diminta atau dipilih. Periodenya selalu pasti. */
+export type Ask = {
+  kind: 'category' | 'expensive' | 'why' | 'often' | 'save' | 'enough' | 'weekend' | 'forecast' | 'small' | 'nospend' | 'tips'
+  category?: string
+  sub?: string
+  text?: string
+  from: string
+  to: string
+  currency?: CurrencyCode
+}
+/** key diisi bila keadaannya berubah dan pantas ditawarkan lagi, misalnya budget yang baru saja lewat. */
+export type Option = { label: string; ask: Ask; key?: string }
+
 type BudgetScope = { category: string; sub?: string | null; month: string; currency?: CurrencyCode | null }
 
 /** Hasil pemahaman pesan. Belum ada yang dijalankan pada tahap ini. */
@@ -67,7 +80,10 @@ export type Action =
   | { do: 'notify'; what: NotifyKind; on: boolean }
   | { do: 'report'; query: ReportQuery }
   | { do: 'insight' }
-  | { do: 'unsupported'; what: 'income' | 'reminder' | 'recurring' | 'export' | 'other' }
+  /** "Kopi kayak biasa": harganya dicari dari catatan, lalu menjadi record biasa. */
+  | { do: 'usual'; text: string; payment?: string; date?: string }
+  | ({ do: 'analyze' } & Ask)
+  | { do: 'unsupported'; what: 'income' | 'returned' | 'cash' | 'saving' | 'others' | 'reminder' | 'recurring' | 'export' | 'other' }
   | { do: 'ask'; question: string }
   | { do: 'chat'; kind: 'greeting' | 'thanks' | 'other' }
 
@@ -152,6 +168,12 @@ export type PlanState = {
   batchAt?: number
   /** Hal terakhir yang terjadi adalah penyimpanan itu, jadi "undo" pasti maksudnya. */
   undo?: boolean
+  /** Pilihan analisis yang ditawarkan balasan terakhir; "1" berarti yang pertama. */
+  next?: { at: number; options: Option[] }
+  /** Analisis yang baru dibuka atau ditawarkan, terbaru di depan, supaya saran bergilir. */
+  seen?: { at: number; keys: string[] }
+  /** Pengguna meminta saran tidak ditampilkan. */
+  quiet?: boolean
 }
 
 export type QuickReply = { label: string; value: string; tone?: 'default' | 'primary' | 'danger' }
