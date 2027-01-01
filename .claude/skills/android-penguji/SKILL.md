@@ -7,7 +7,8 @@ description: Menguji aplikasi Android WA Expense dan bagian website pendukungnya
 
 **Otomatis, sebelum rilis**
 - `npm test`, `npm run typecheck`, `npm run lint`, dan `npm run build` di `dashboard/`.
-- `aplikasi/rilis.sh` menolak kunci yang salah, versi lama, dan folder versi yang sudah ada.
+- `BukaAplikasiTest` membuka aplikasi seperti mengetuk ikonnya, di simulator JVM. Simulator lebih longgar daripada HP, jadi lulus di sini belum berarti lulus di HP.
+- `aplikasi/rilis.sh` menjalankan tes itu dan menolak kunci yang salah, versi lama, dan folder versi yang sudah ada.
 - Periksa APK jadi: tanda tangan (`apksigner verify --min-sdk-version 24`), izin, dan komponen terbuka.
 - Tanpa login, harus 200: `/.well-known/assetlinks.json`, `/manifest.webmanifest`, `/sw.js`, `/offline.html`, dan berkas APK.
 

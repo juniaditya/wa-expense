@@ -1,7 +1,8 @@
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
 dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
-    repositories { google(); mavenCentral() }
+    // Cermin resmi Google untuk Maven Central.
+    repositories { google(); maven { url = 'https://maven-central.storage-download.googleapis.com/maven2' }; mavenCentral() }
 }
 rootProject.name = 'wa-expense'
 include ':app'
