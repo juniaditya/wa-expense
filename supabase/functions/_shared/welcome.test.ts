@@ -35,18 +35,14 @@ test('MENU dan PANDUAN memuat link', async () => {
 })
 
 test('ajakan lanjutan hanya setelah catatan pertama', async () => {
-  assert.doesNotMatch(await say('kopi 18k, teh 5k'), /Catatan pertamamu/)
-  assert.match(await say('ya'), /Tersimpan[^]*Catatan pertamamu tersimpan[^]*DASHBOARD[^]*MENU/)
-  await say('teh 5k')
-  assert.doesNotMatch(await say('ya'), /Catatan pertamamu/)
+  assert.match(await say('kopi 18k, teh 5k'), /Tercatat[^]*Catatan pertamamu tersimpan[^]*DASHBOARD[^]*MENU/)
+  assert.doesNotMatch(await say('teh 5k'), /Catatan pertamamu/)
 })
 
 test('menghapus lalu mencatat lagi bukan catatan pertama', async () => {
-  await say('kopi 18k', true)
-  assert.doesNotMatch(await say('ya', true), /DASHBOARD/)
-  await say('undo'); assert.doesNotMatch(await say('ya'), /Catatan pertamamu/)
-  await say('kopi 18k')
-  assert.doesNotMatch(await say('ya'), /Catatan pertamamu/)
+  assert.doesNotMatch(await say('kopi 18k', true), /DASHBOARD/)
+  assert.match(await say('undo'), /Tidak jadi dicatat/)
+  assert.doesNotMatch(await say('kopi 18k'), /Catatan pertamamu/)
 })
 
 test('nomor baru: menyapa, nama terpakai, lalu akun jadi', async () => {

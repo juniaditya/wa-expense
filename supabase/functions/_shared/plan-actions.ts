@@ -79,6 +79,7 @@ function findOf(value: unknown): Find {
     to: to || from,
     last: raw.last === true || undefined,
     selected: raw.selected === true || undefined,
+    recent: Number.isInteger(raw.recent) && raw.recent > 0 ? raw.recent as number : undefined,
     all: raw.all === true || undefined,
   })
 }
@@ -181,6 +182,10 @@ type Context = {
   account: AccountContext
   categories: CategoryRecord[]
   state: PlanState
+  /** Yang baru saja dicatat, sesuai urutan yang ditampilkan. */
+  recent?: Row[]
+  /** Nomor awal bila sebagian isi pesan ini sudah diproses lebih dulu. */
+  base?: number
   message: string
   messageLogId: string
   source: Classification['source']
@@ -191,7 +196,7 @@ type Context = {
 const UNSUPPORTED: Record<Extract<Action, { do: 'unsupported' }>['what'], string> = {
   income: '💡 Ini terlihat seperti *uang masuk*. Saya baru bisa mencatat pengeluaran, jadi tidak saya catat.',
   reminder: '💡 Pengingat baru ada untuk *tagihan bulanan*, misalnya *ingatkan kos 1,5jt tiap tanggal 1*. Yang lain belum bisa, jadi belum ada yang dijadwalkan.',
-  recurring: '💡 Saya tidak mencatat tanpa persetujuan, tapi bisa *mengingatkan* tiap bulan. Tulis misalnya *ingatkan netflix 54rb tiap tanggal 5*.',
+  recurring: '💡 Saya belum bisa mencatat otomatis berulang, tapi bisa *mengingatkan* tiap bulan. Tulis misalnya *ingatkan netflix 54rb tiap tanggal 5*.',
   export: '💡 *Kirim file atau Excel* belum tersedia. Riwayat lengkap ada di halaman Transaksi pada dashboard.',
   other: '💡 Yang itu belum bisa saya lakukan. Ketik *MENU* untuk melihat yang bisa.',
 }
@@ -284,6 +289,7 @@ async function resolveRecords(supabase: AdminClient, ctx: Context, actions: Arra
 
 async function resolveRows(supabase: AdminClient, ctx: Context, find: Find, verb: 'edit' | 'delete'): Promise<{ rows: Row[]; exact: boolean }> {
   const { account, categories, state } = ctx
+  if (find.recent) return { rows: ctx.recent?.slice(find.recent - 1, find.recent) || [], exact: true }
   if (find.selected && fresh(state.target?.at)) return { rows: [state.target!.row], exact: true }
 
   const criteria = Boolean(find.text || find.category || find.sub || find.payment || find.amount || find.from)
@@ -293,6 +299,12 @@ async function resolveRows(supabase: AdminClient, ctx: Context, find: Find, verb
     return { rows: await lastRows(supabase, ctx), exact: verb === 'delete' }
   }
   const rows = (await findTransactions(supabase, account, find, categories)).map((row) => toRow(row, categories))
+  // "Kopinya kemarin deh": tanggal barunya kadang ikut terbaca sebagai pencarian, padahal maksudnya yang baru dicatat.
+  if (!rows.length && find.text && !find.all && verb === 'edit') {
+    const words = normalizeRuleText(find.text)
+    const just = (ctx.recent || []).filter((row) => normalizeRuleText(`${row.merchant || ''} ${row.item || ''}`).includes(words))
+    if (just.length) return { rows: just, exact: just.length === 1 }
+  }
   if (find.last) return { rows: rows.slice(0, 1), exact: true }
   return { rows, exact: Boolean(find.all) || rows.length === 1 }
 }
@@ -306,7 +318,8 @@ export async function lastRows(supabase: AdminClient, ctx: Pick<Context, 'accoun
   if (ctx.state.batch?.length) {
     const { data, error } = await base().in('id', ctx.state.batch.slice(0, CHUNK))
     if (error) throw error
-    if (data?.length) return data.map((row) => toRow(row, ctx.categories))
+    const order = ctx.state.batch
+    if (data?.length) return data.map((row) => toRow(row, ctx.categories)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   }
   const { data, error } = await base().order('created_at', { ascending: false }).limit(1)
   if (error) throw error
@@ -439,7 +452,7 @@ export async function resolveActions(supabase: AdminClient, ctx: Context, action
   const questions = actions.filter((action) => action.do === 'advise')
   if (questions.length) await resolveAdvice(supabase, ctx, questions, out)
 
-  let order = records.length
+  let order = (ctx.base || 0) + records.length
   for (const action of actions) {
     const key = `${ctx.messageLogId}:${order++}`
     if (action.do === 'amend' || action.do === 'drop') {

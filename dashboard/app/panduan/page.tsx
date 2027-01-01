@@ -19,14 +19,14 @@ const START: Topic[] = [
     more: ['MENU', 'PANDUAN'],
   },
   {
-    id: 'catat', nav: 'Catat', title: 'Tulis pengeluaranmu', text: 'Boleh beberapa sekaligus. Kategorinya diisi otomatis.',
-    chat: [{ me: 'kopi 18k, bensin 50k' }, { bot: '📝 *Cek dulu, belum disimpan*\n\n1. ➕ *Kopi* · *Rp18.000*\n   Kopi & Kafe · hari ini\n\n2. ➕ *Bensin* · *Rp50.000*\n   Bensin & BBM · hari ini\n\n*Total baru Rp68.000*' }],
+    id: 'catat', nav: 'Catat', title: 'Tulis pengeluaranmu', text: 'Langsung tersimpan. Boleh beberapa sekaligus, dan kategorinya diisi otomatis.',
+    chat: [{ me: 'kopi 18k, bensin 50k' }, { bot: '✅ *Tercatat*\n\n1. *Kopi* · *Rp18.000*\n   Kopi & Kafe · hari ini\n\n2. *Bensin* · *Rp50.000*\n   Bensin & BBM · hari ini\n\n*Total Rp68.000*' }],
     more: ['makan siang 25k qris', 'parkir 5k kemarin', 'foto struk', 'voice note'],
   },
   {
-    id: 'simpan', nav: 'Simpan', title: 'Balas YA', text: 'Tidak ada yang tersimpan sebelum kamu setuju. Ada yang salah? Tulis saja perbaikannya.',
-    chat: [{ me: 'YA' }, { bot: '✅ *Tersimpan*\n\n*Kopi* · *Rp18.000*\n*Bensin* · *Rp50.000*' }],
-    more: ['yang pertama 20k', 'BATAL', 'undo'],
+    id: 'perbaiki', nav: 'Perbaiki', title: 'Salah? Betulkan saja', text: 'Foto struk dan voice note diperlihatkan dulu. Balas YA untuk menyimpannya.',
+    chat: [{ me: 'yang pertama 20k' }, { bot: '✅ *Diperbaiki*\n\n✏️ *Kopi* · hari ini\n   Rp18.000 → *Rp20.000*' }],
+    more: ['UNDO', 'buang nomor 2'],
   },
 ]
 
@@ -37,8 +37,8 @@ const TOPICS: Topic[] = [
     more: ['berapa kali beli kopi bulan ini', 'bandingkan makan Oktober dan November', 'pengeluaran Juli sampai Desember'],
   },
   {
-    id: 'ubah', nav: 'Ubah', title: 'Ubah atau hapus', text: 'Sebut barangnya dan apa yang benar.',
-    chat: [{ me: 'bensin kemarin harusnya 48k' }, { bot: '📝 *Cek dulu, belum disimpan*\n\n✏️ *Bensin* · kemarin\n   Rp50.000 → *Rp48.000*' }],
+    id: 'ubah', nav: 'Ubah', title: 'Ubah atau hapus', text: 'Sebut barangnya dan apa yang benar. Catatan lama baru berubah setelah kamu balas YA.',
+    chat: [{ me: 'bensin kemarin harusnya 48k' }, { bot: '📝 *Cek dulu, belum disimpan*\n\n✏️ *Bensin* · kemarin\n   Rp50.000 → *Rp48.000*' }, { me: 'YA' }],
     more: ['hapus makan kemarin', 'semua grab bulan ini jadi Transportasi'],
   },
   {

@@ -33,7 +33,8 @@ function ai(actions: unknown[] | null) {
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ actions }) } }] }))
   }) as any
 }
-const say = (message: string, web = true) => respond(db.client, { account, message, messageLogId: `log${++log}`, web })
+/** Tes di berkas ini memakai jalur voice note, yang catatannya menunggu persetujuan. Jalur ketikan ada di direct.test.ts. */
+const say = (message: string, web = true) => respond(db.client, { account, message, messageLogId: `log${++log}`, web, review: true })
 const active = () => db.tables.transactions.filter((t) => !t.deleted_at)
 
 beforeEach(() => {
@@ -189,9 +190,7 @@ test('hapus semua tanpa batas tidak pernah disiapkan', async () => {
 test('undo menargetkan seluruh penyimpanan terakhir', async () => {
   await say('kopi 18k, parkir 5k')
   await say('ya')
-  assert.match((await say('undo')).reply, /Hapus 2 transaksi/)
-  assert.equal(active().length, 7)
-  await say('ya')
+  assert.match((await say('undo')).reply, /Tidak jadi dicatat[^]*Kopi[^]*Parkir/)
   assert.equal(active().length, 5)
 })
 

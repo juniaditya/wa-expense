@@ -87,7 +87,7 @@ test('beberapa barang dihitung bersama', async () => {
   assert.equal(quickReplies[0].label, 'Catat 2 barang')
 })
 
-test('jadi beli: tetap lewat kartu konfirmasi, tersimpan sekali, tanpa AI lagi', async () => {
+test('jadi beli: langsung tersimpan, sekali, tanpa AI lagi', async () => {
   budget(2_000_000, '3')
   const { quickReplies } = await say('kalau beli sepatu 500rb masih aman?')
   assert.deepEqual(quickReplies.map((b: any) => b.label), ['Catat Sepatu', 'Lihat budget'])
@@ -95,8 +95,7 @@ test('jadi beli: tetap lewat kartu konfirmasi, tersimpan sekali, tanpa AI lagi',
   assert.match((await say('lihat budget')).reply, /Rp0 \/ Rp2\.000\.000/)
   assert.equal(calls, seen)
   const used = calls
-  assert.match((await say('catat itu')).reply, /belum disimpan[^]*Sepatu[^]*Rp500\.000/)
-  assert.deepEqual(db.money(), [])
+  assert.match((await say('catat itu')).reply, /Tercatat[^]*Sepatu[^]*Rp500\.000/)
   await say('ya')
   await say('ya')
   assert.equal(calls, used)
@@ -107,7 +106,7 @@ test('jadi beli: tetap lewat kartu konfirmasi, tersimpan sekali, tanpa AI lagi',
 test('tawaran catat kedaluwarsa dan tidak merebut "catat" untuk daftar yang menunggu', async () => {
   budget(2_000_000, '3')
   ai([{ do: 'record', amount: 18000, item: 'teh', category: 'Makanan & Minuman' }])
-  await say('teh 18rb ya?')
+  await respond(db.client, { account, message: 'teh 18rb ya?', messageLogId: 'suara', web: true, review: true })
   ai([shoes])
   assert.match((await say('kalau beli sepatu 500rb masih aman?')).reply, /Belum termasuk 1 catatan/)
   await say('catat')
