@@ -1,0 +1,45 @@
+plugins { id 'com.android.application' }
+
+def props = { file -> new Properties().tap { p -> if (file.exists()) file.withInputStream { p.load(it) } } }
+def versi = props(rootProject.file('versi.properties'))
+// Kunci disimpan di luar repo. Lokasinya lewat variabel WA_EXPENSE_KUNCI (folder berisi kunci.properties).
+def folderKunci = System.getenv('WA_EXPENSE_KUNCI')
+def kunci = folderKunci ? props(new File(folderKunci, 'kunci.properties')) : new Properties()
+
+android {
+    namespace = 'id.waexpense.app'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'id.waexpense.app' // Jangan diubah: HP menganggapnya aplikasi lain.
+        minSdk = 24 // Android 7.0, batas pustaka androidbrowserhelper
+        targetSdk = 36
+        versionCode = versi.kode as int
+        versionName = versi.nama
+        resValue 'string', 'launchUrl', "https://wa-expense-psi.vercel.app/dashboard/chat?app=${versi.nama}"
+    }
+    signingConfigs {
+        if (kunci.sandi) rilis {
+            storeFile = new File(folderKunci, kunci.berkas as String)
+            storePassword = kunci.sandi
+            keyAlias = kunci.alias
+            keyPassword = kunci.sandi
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            signingConfig = signingConfigs.findByName('rilis')
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.8.0'
+}

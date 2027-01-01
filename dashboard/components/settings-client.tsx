@@ -1,6 +1,7 @@
 'use client'
 import { useMemo, useState } from 'react'
 import { Bell, BellRing, MessageCircleMore } from 'lucide-react'
+import { AppCard } from '@/components/app-card'
 import { createClient } from '@/lib/supabase/client'
 import { maskPhone } from '@/lib/format'
 
@@ -67,6 +68,8 @@ export function SettingsClient({accountId,initialUsername,initialTimezone,phones
       <div className="settings-notification-head"><span className="settings-notification-icon"><MessageCircleMore size={18}/></span><div><h2 className="section-title">Cara kerja alert</h2><p className="muted">Tiap hal dikirim satu kali. Tidak ada pesan pukul 21.00–08.00, kecuali ringkasan harian di jam yang kamu pilih. Tambah tagihan rutin lewat chat, misalnya “ingatkan kos 1,5jt tiap tanggal 1”.</p></div></div>
       <div className="settings-status-list"><span><Bell size={15}/> Budget 80%</span><span><Bell size={15}/> Budget 100%+</span><span><Bell size={15}/> Tagihan rutin, sehari sebelumnya</span><span><Bell size={15}/> Ringkasan harian dan mingguan opsional</span></div>
     </section>
+
+    <AppCard/>
 
     <section className="card panel settings-signout">
       <div><h2 className="section-title">Keluar</h2><p className="muted">Akhiri sesi di perangkat ini.</p></div>

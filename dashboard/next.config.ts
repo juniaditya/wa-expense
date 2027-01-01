@@ -10,7 +10,10 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   async headers() {
-    return [{ source: '/(.*)', headers: securityHeaders }]
+    return [
+      { source: '/(.*)', headers: securityHeaders },
+      { source: '/aplikasi/:path*.apk', headers: [{ key: 'Content-Type', value: 'application/vnd.android.package-archive' }] },
+    ]
   },
 }
 

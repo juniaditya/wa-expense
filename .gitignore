@@ -22,6 +22,14 @@ out/
 supabase/.temp/
 .supabase/
 
+# Android: kunci tanda tangan tidak boleh masuk repo
+*.jks
+*.keystore
+kunci.properties
+aplikasi/android/.gradle/
+aplikasi/android/**/build/
+aplikasi/android/local.properties
+
 # OS
 .DS_Store
 Thumbs.db
