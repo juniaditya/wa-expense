@@ -2,7 +2,8 @@ import type { AdminClient } from './supabase.ts'
 import type { AccountContext, CategoryRecord, CurrencyCode } from './types.ts'
 import type { Action, Option, PlanItem, PlanState, QuickReply, Reply, Row } from './plan-types.ts'
 import { loadAvailableCategories } from './categories.ts'
-import { type About, ICONS, nextOptions, optionKey, usualPurchase } from './analysis.ts'
+import type { Open } from './app-alerts.ts'
+import { type About, analyze, ICONS, nextOptions, optionKey, usualPurchase } from './analysis.ts'
 import { handleStaticCommands } from './commands.ts'
 import { AI } from './config.ts'
 import { todayYmd } from './date.ts'
@@ -459,6 +460,28 @@ export async function respondReceipt(supabase: AdminClient, req: Request, record
       merchant: record.merchant || undefined, item: record.item || undefined, payment: record.payment || undefined,
     }],
   }))
+}
+
+/** Notifikasi yang diketuk: langsung jawabannya. Hanya membaca, tidak pernah mencatat. */
+export async function openNotification(supabase: AdminClient, req: Request, id: string): Promise<Reply> {
+  const logs = () => supabase.from('notification_delivery_log').select('id,payload').eq('account_id', req.account.account.id).eq('channel', 'app')
+  const { data: row, error } = await logs().eq('id', id).maybeSingle()
+  if (error) throw error
+  if (!row?.payload?.open) return only('Notifikasi ini sudah tidak ada.')
+  const { data: together, error: failed } = await logs().eq('payload->>group', row.payload.group).order('created_at', { ascending: true })
+  if (failed) throw failed
+  const opens = (together || []).flatMap((item) => item.payload?.open ? [item.payload.open as Open] : []).slice(0, 5)
+  const categories = await loadAvailableCategories(supabase, req.account.account.id)
+  const replies: string[] = []
+  const quickReplies: QuickReply[] = []
+  let about: Answer['about']
+  for (const open of opens) {
+    if ('text' in open) { replies.push(open.text); quickReplies.push(...(open.quick || [])); continue }
+    const { answer, ask } = await analyze(supabase, req.account, open.ask, categories)
+    replies.push(answer)
+    about ||= { category: ask.category || null, sub: ask.sub, currency: ask.currency, from: ask.from, to: ask.to, shown: ask.kind, text: ask.text }
+  }
+  return withOptions(supabase, req, { reply: replies.join('\n\n———\n\n'), quickReplies, ...(quickReplies.length ? { keep: true } : { about: about || { category: null } }) })
 }
 
 /** Transaksi yang dipilih di halaman Analitik, siap dikoreksi lewat chat. */

@@ -491,6 +491,30 @@ export async function nextOptions(supabase: AdminClient, account: AccountContext
   return picked
 }
 
+/** Satu temuan untuk notifikasi: kategori yang naik paling banyak, atau analisis yang paling lama tidak ditawarkan. */
+export async function findInsight(supabase: AdminClient, account: AccountContext, categories: CategoryRecord[], seen: string[]): Promise<Option | null> {
+  const today = todayYmd(account.account.timezone)
+  const month = monthOf(today)
+  const range: Range = { from: month.start, to: month.end }
+  const { rows, bills, first } = await load(supabase, account, categories, range.from, range.to)
+  const currency = pickCurrency(within(rows, range), undefined, account.activeCurrency)
+  const compare = comparable(range, today, first)
+  const own = every(rows, currency).filter((row) => !isRoutine(row, bills, categories))
+  const [now, before] = compare ? [within(own, compare.now), within(own, compare.before)] : [[], []]
+  const rise = categories.filter((category) => !category.parent_id).flatMap((category) => {
+    const [a, b] = [now, before].map((list) => list.filter((row) => row.category_id === category.id))
+    const delta = sum(a) - sum(b)
+    return a.length >= ENOUGH_ROWS && b.length >= ENOUGH_ROWS && delta >= sum(b) * 0.2 && delta >= sum(now) * 0.05 ? [{ category, delta }] : []
+  }).sort((a, b) => b.delta - a.delta)[0]
+  const pool: Option[] = [
+    ...(rise ? [{ label: `${upper(shortName(rise.category.name))} naik bulan ini`, ask: { kind: 'why' as const, category: rise.category.name, ...range, currency } }] : []),
+    // Budget sudah punya notifikasinya sendiri.
+    ...(await nextOptions(supabase, account, { category: null }, categories, seen)).filter((item) => item.ask.kind !== 'enough'),
+  ]
+  const age = (item: Option) => { const at = seen.indexOf(optionKey(item.ask)); return at < 0 ? Infinity : at }
+  return pool.reduce<Option | null>((best, item) => !best || age(item) > age(best) ? item : best, null)
+}
+
 /** "Kopi kayak biasa": harga yang paling sering dibayar. Tidak ada harga yang jelas = ditanyakan, tidak ditebak. */
 export async function usualPurchase(supabase: AdminClient, account: AccountContext, wanted: Extract<Action, { do: 'usual' }>, categories: CategoryRecord[]): Promise<Action> {
   const today = todayYmd(account.account.timezone)

@@ -69,6 +69,7 @@ const FAQ: Array<[string, string]> = [
   ['Nama sudah dipakai saat daftar?', 'Tambah angka, misalnya *DAFTAR Rina2*. Nama ini hanya untuk akunmu.'],
   ['Punya dua nomor WhatsApp?', 'Kirim *KODE TAUTKAN* dari nomor lama. Lalu dari nomor baru, kirim *TAUTKAN* dan kodenya.'],
   ['Pakai yen?', 'Tulis *ramen 1500 yen*, atau *ganti mata uang yen* supaya jadi mata uang utama.'],
+  ['Mau diingatkan lewat aplikasi?', 'Buka *Pengaturan* di aplikasi atau website, lalu nyalakan *Notifikasi di perangkat ini*. Jenisnya bisa dipilih satu per satu.'],
   ['Pesan otomatis terlalu banyak?', 'Kirim *matikan semua notifikasi*. Bisa juga diatur di halaman Pengaturan.'],
 ]
 

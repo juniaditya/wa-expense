@@ -1,5 +1,7 @@
-import { readableError, runAlerts } from '../_shared/alerts.ts'
+import { runAlerts } from '../_shared/alerts.ts'
+import { readableError } from '../_shared/delivery.ts'
 import { NOTIFY } from '../_shared/notification-config.ts'
+import { pushSender } from '../_shared/push-send.ts'
 import { createAdminClient } from '../_shared/supabase.ts'
 
 function json(body: unknown, status = 200) {
@@ -44,7 +46,7 @@ Deno.serve(async (req) => {
   if (!expected || received !== expected) return json({ error: 'Unauthorized' }, 401)
 
   try {
-    const result = await runAlerts(createAdminClient(), sendWhatsApp)
+    const result = await runAlerts(createAdminClient(), sendWhatsApp, pushSender())
     console.log(JSON.stringify({
       level: 'info', message: 'scheduled-alerts completed', requestId,
       ...result, errors: result.errors.length, durationMs: Date.now() - started,

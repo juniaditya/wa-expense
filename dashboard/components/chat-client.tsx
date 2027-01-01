@@ -77,20 +77,23 @@ export function ChatClient({
     if (autoEditRef.current) return
     const params = new URLSearchParams(window.location.search)
     const transactionId = params.get('edit')
-    if (!transactionId) return
+    const notificationId = params.get('buka')
+    if (!transactionId && !notificationId) return
 
     autoEditRef.current = true
     params.delete('edit')
+    params.delete('buka')
     const nextQuery = params.toString()
     window.history.replaceState({}, '', `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`)
 
+    const link = transactionId ? { transaction_id: transactionId } : {}
     const optimistic: ChatMessage = {
       id: `local-${crypto.randomUUID()}`,
       direction: 'inbound',
       provider: 'web',
       message_type: 'text',
-      body: 'Koreksi transaksi dari Analitik',
-      payload: { channel: 'web', transaction_id: transactionId },
+      body: transactionId ? 'Koreksi transaksi dari Analitik' : 'Buka notifikasi',
+      payload: { channel: 'web', ...link },
       status: 'processing',
       created_at: new Date().toISOString(),
     }
@@ -100,7 +103,7 @@ export function ChatClient({
     void (async () => {
       try {
         const { data, error } = await supabase.functions.invoke('web-chat', {
-          body: { type: 'select_transaction', transactionId },
+          body: transactionId ? { type: 'select_transaction', transactionId } : { type: 'open_notification', notificationId },
         })
         if (error) throw error
         if (data?.error) throw new Error(data.error)
@@ -109,10 +112,10 @@ export function ChatClient({
           direction: 'outbound',
           provider: 'web',
           message_type: 'text',
-          body: data?.reply || 'Siap dikoreksi.',
+          body: data?.reply || 'OK',
           payload: {
             channel: 'web',
-            transaction_id: transactionId,
+            ...link,
             quick_replies: Array.isArray(data?.quickReplies) ? data.quickReplies : [],
           },
           status: 'sent',
@@ -124,7 +127,7 @@ export function ChatClient({
           direction: 'outbound',
           provider: 'web',
           message_type: 'text',
-          body: `⚠️ ${error instanceof Error ? error.message : 'Transaksi gagal dipilih.'}`,
+          body: `⚠️ ${error instanceof Error ? error.message : 'Gagal dibuka. Coba lagi.'}`,
           payload: { channel: 'web' },
           status: 'failed',
           created_at: new Date().toISOString(),
