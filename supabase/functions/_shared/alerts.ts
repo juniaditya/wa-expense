@@ -4,31 +4,22 @@ import { check, loadLimits, monthOf, reservesOf, toSpend } from './advice.ts'
 import { billStatus, loadBills } from './bills.ts'
 import { loadBudgets } from './budgets.ts'
 import { loadAvailableCategories } from './categories.ts'
+import { alertApp, type AppPrefs } from './app-alerts.ts'
 import { shiftYmd } from './date.ts'
+import { claim, mark, MAX_TRIES, type Piece, readableError } from './delivery.ts'
+import { type Device, loadDevices, type Push } from './devices.ts'
 import { NOTIFY } from './notification-config.ts'
 import { dateLabel, formatMoney } from './response-formatters.ts'
 import { findTransactions, type TransactionRow } from './transactions-find.ts'
 
 /** Pesan otomatis hanya pukul 08.00–20.59 waktu akun, kecuali ringkasan harian yang jamnya dipilih pengguna. */
-const QUIET_FROM = 21
+export const QUIET_FROM = 21
 const QUIET_TO = 8
 const BILL_HOUR = 9
 const WEEKLY_HOUR = 19
-const MAX_TRIES = 3
 
 type Send = (phone: string, message: string) => Promise<unknown>
-type Prefs = { enabled: boolean; budget_alerts: boolean; daily_summary: boolean; daily_summary_hour: number; weekly_summary: boolean }
-/** retryOnly: hanya melanjutkan pengiriman yang gagal, tidak memulai yang baru. */
-type Piece = { type: string; key: string; text: string; payload: Record<string, unknown>; retryOnly?: boolean }
-
-export function readableError(error: unknown) {
-  if (error instanceof Error) return error.message
-  if (error && typeof error === 'object') {
-    const value = error as Record<string, unknown>
-    return [value.message, value.details, value.hint, value.code].filter(Boolean).map(String).join(' | ')
-  }
-  return String(error)
-}
+type Prefs = AppPrefs & { enabled: boolean; budget_alerts: boolean; bill_alerts: boolean; daily_summary: boolean; daily_summary_hour: number; weekly_summary: boolean }
 
 function localNow(timeZone: string) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -38,35 +29,7 @@ function localNow(timeZone: string) {
   return { today: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')) }
 }
 
-/** Satu kejadian dikirim satu kali. Yang gagal boleh dicoba lagi, paling banyak tiga kali. */
-async function claim(supabase: AdminClient, accountId: string, piece: Piece): Promise<string | null> {
-  if (!piece.retryOnly) {
-    const { data, error } = await supabase.from('notification_delivery_log').insert({
-      account_id: accountId, event_type: piece.type, event_key: piece.key, channel: 'whatsapp', status: 'processing', payload: { ...piece.payload, tries: 1 },
-    }).select('id').single()
-    if (!error) return String(data.id)
-    if (error.code !== '23505') throw error
-  }
-  const { data: old, error } = await supabase.from('notification_delivery_log').select('id,status,payload')
-    .eq('account_id', accountId).eq('event_key', piece.key).maybeSingle()
-  if (error) throw error
-  const tries = Number(old?.payload?.tries || 1)
-  if (old?.status !== 'failed' || tries >= MAX_TRIES) return null
-  const { data, error: updateError } = await supabase.from('notification_delivery_log')
-    .update({ status: 'processing', payload: { ...piece.payload, tries: tries + 1 } })
-    .eq('id', old.id).eq('status', 'failed').select('id')
-  if (updateError) throw updateError
-  return data?.length ? String(old.id) : null
-}
-
-async function mark(supabase: AdminClient, ids: string[], error?: string) {
-  const { error: failed } = await supabase.from('notification_delivery_log')
-    .update({ status: error ? 'failed' : 'sent', sent_at: error ? null : new Date().toISOString(), error_text: error || null })
-    .in('id', ids)
-  if (failed) throw failed
-}
-
-const totals = (rows: TransactionRow[]) => {
+export const totals = (rows: TransactionRow[]) => {
   const out = new Map<CurrencyCode, number>()
   for (const row of rows) {
     const currency = row.currency_code === 'JPY' ? 'JPY' : 'IDR'
@@ -83,10 +46,12 @@ function dailyPiece(rows: TransactionRow[], today: string, retryOnly: boolean): 
   return { type: 'daily_summary', key: `daily-summary:${today}`, text: `📊 *Ringkasan hari ini*\n\n${lines.join('\n')}`, payload: { local_date: today }, retryOnly }
 }
 
-async function budgetPieces(supabase: AdminClient, account: AccountContext, rows: TransactionRow[], today: string, categories: CategoryRecord[]): Promise<Piece[]> {
+export type BudgetPiece = Piece & { name: string | null; category?: string; sub?: string; currency: CurrencyCode; percent: number; left: number }
+
+async function budgetPieces(supabase: AdminClient, account: AccountContext, rows: TransactionRow[], today: string, categories: CategoryRecord[]): Promise<BudgetPiece[]> {
   const name = (id: string | null) => categories.find((c) => c.id === id)?.name
   const budgets = await loadBudgets(supabase, account, monthOf(today), null, { category: null, subcategory: null })
-  return budgets.flatMap((budget): Piece[] => {
+  return budgets.flatMap((budget): BudgetPiece[] => {
     const limit = Number(budget.amount || 0)
     const spent = rows.filter((row) => row.occurred_on >= monthOf(today).start && row.occurred_on <= monthOf(today).end
       && row.currency_code === budget.currency_code
@@ -102,6 +67,8 @@ async function budgetPieces(supabase: AdminClient, account: AccountContext, rows
       type: 'budget_threshold', key: `budget:${budget.id}:threshold:${threshold}`,
       text: `${headline}\n\n*${name(budget.subcategory_id) || name(budget.category_id) || 'Semua pengeluaran'}*\n${money(spent)} / ${money(limit)} · ${Math.round(percent)}%\n${left >= 0 ? `Sisa ${money(left)}` : `Melebihi ${money(-left)}`}`,
       payload: { budget_id: budget.id, threshold, percent, spent, limit },
+      name: name(budget.subcategory_id) || name(budget.category_id) || null, category: name(budget.category_id), sub: name(budget.subcategory_id),
+      currency: budget.currency_code === 'JPY' ? 'JPY' : 'IDR', percent, left,
     }]
   })
 }
@@ -142,7 +109,7 @@ async function weeklyPiece(supabase: AdminClient, account: AccountContext, rows:
   }
 }
 
-type BillPiece = Piece & { line: string; soon: boolean }
+export type BillPiece = Piece & { line: string; soon: boolean; name: string; due: string; money: string }
 
 async function billPieces(supabase: AdminClient, account: AccountContext, rows: TransactionRow[], today: string): Promise<BillPiece[]> {
   const bills = await loadBills(supabase, account)
@@ -151,7 +118,7 @@ async function billPieces(supabase: AdminClient, account: AccountContext, rows: 
     // Diingatkan sehari sebelumnya; hari-H hanya bila yang kemarin tidak pernah terkirim.
     if (paid || !active || bill.since >= today || (due !== today && due !== shiftYmd(today, 1))) return []
     const line = `${bill.name} · *${formatMoney(bill.amount, bill.currency)}*`
-    return [{ type: 'bill_reminder', key: `bill:${bill.id}:${due}`, text: line, line, soon: due !== today, payload: { bill_id: bill.id, due } }]
+    return [{ type: 'bill_reminder', key: `bill:${bill.id}:${due}`, text: line, line, soon: due !== today, name: bill.name, due, money: formatMoney(bill.amount, bill.currency), payload: { bill_id: bill.id, due } }]
   })
 }
 
@@ -168,24 +135,41 @@ function dashboardLine(account: AccountContext) {
   return url && `📈 Lihat grafiknya: ${url}`
 }
 
-async function alertAccount(supabase: AdminClient, account: AccountContext, prefs: Prefs, phone: string, send: Send) {
+/** Yang sedang terjadi pada satu akun. Dihitung sekali, lalu dipakai WhatsApp dan aplikasi. */
+export type Events = {
+  today: string; hour: number; awake: boolean; rows: TransactionRow[]; categories: CategoryRecord[]
+  bills: BillPiece[]; budgets: BudgetPiece[]; weekly: Piece | null; daily: Piece | null
+}
+
+async function collect(supabase: AdminClient, account: AccountContext, prefs: Prefs, whatsapp: boolean, app: boolean): Promise<Events | null> {
   const { today, hour } = localNow(account.account.timezone)
   const awake = hour >= QUIET_TO && hour < QUIET_FROM
+  const wants = (own: boolean, mobile: boolean) => (whatsapp && own) || (app && mobile)
   const late = hour - prefs.daily_summary_hour
-  const daily = prefs.daily_summary && (late === 0 || (late > 0 && late < MAX_TRIES))
-  const weekly = prefs.weekly_summary && awake && hour >= WEEKLY_HOUR && new Date(`${today}T00:00:00Z`).getUTCDay() === 0
-  const bills = awake && hour >= BILL_HOUR
-  if (!daily && !weekly && !bills && !(awake && prefs.budget_alerts)) return 0
+  const daily = wants(prefs.daily_summary, prefs.push_daily) && (late === 0 || (late > 0 && late < MAX_TRIES))
+  const weekly = wants(prefs.weekly_summary, prefs.push_weekly) && awake && hour >= WEEKLY_HOUR && new Date(`${today}T00:00:00Z`).getUTCDay() === 0
+  const bills = wants(prefs.bill_alerts, prefs.push_bills) && awake && hour >= BILL_HOUR
+  const budgets = wants(prefs.budget_alerts, prefs.push_budget) && awake
+  if (!daily && !weekly && !bills && !budgets && !(app && awake)) return null
 
   const categories = await loadAvailableCategories(supabase, account.account.id)
   const rows = await findTransactions(supabase, account, { from: [monthOf(today, -1).start, shiftYmd(today, -50)].sort()[0], to: shiftYmd(today, 31) }, categories)
+  return {
+    today, hour, awake, rows, categories,
+    bills: bills ? await billPieces(supabase, account, rows, today) : [],
+    budgets: budgets ? await budgetPieces(supabase, account, rows, today, categories) : [],
+    weekly: weekly ? await weeklyPiece(supabase, account, rows, today, categories) : null,
+    daily: daily ? dailyPiece(rows, today, late > 0) : null,
+  }
+}
 
-  const candidates: Array<Piece | BillPiece | null> = []
-  if (bills) candidates.push(...await billPieces(supabase, account, rows, today))
-  if (awake && prefs.budget_alerts) candidates.push(...await budgetPieces(supabase, account, rows, today, categories))
-  if (weekly) candidates.push(await weeklyPiece(supabase, account, rows, today, categories))
-  if (daily) candidates.push(dailyPiece(rows, today, late > 0))
-
+async function alertWhatsApp(supabase: AdminClient, account: AccountContext, prefs: Prefs, events: Events, phone: string, send: Send) {
+  const candidates: Array<Piece | BillPiece | null> = [
+    ...(prefs.bill_alerts ? events.bills : []),
+    ...(prefs.budget_alerts ? events.budgets : []),
+    prefs.weekly_summary ? events.weekly : null,
+    prefs.daily_summary ? events.daily : null,
+  ]
   const ids: string[] = []
   const due: BillPiece[] = []
   const texts: string[] = []
@@ -213,30 +197,39 @@ async function alertAccount(supabase: AdminClient, account: AccountContext, pref
   return ids.length
 }
 
-export async function runAlerts(supabase: AdminClient, send: Send) {
+export async function runAlerts(supabase: AdminClient, send: Send, push: Push | null = null) {
   const { data, error } = await supabase.from('accounts').select('id,username,timezone,status,auth_user_id').eq('status', 'active')
   if (error) throw error
   const errors: Array<{ accountId: string; error: string }> = []
   let sent = 0
   for (const row of data || []) {
-    try {
+    // Satu saluran yang gagal tidak menghentikan saluran lain.
+    const attempt = async (work: () => Promise<number>) => {
+      try { sent += await work() } catch (error) { errors.push({ accountId: row.id, error: readableError(error) }) }
+    }
+    await attempt(async () => {
       const { data: pref, error: prefError } = await supabase.from('notification_preferences')
-        .select('enabled,budget_alerts,daily_summary,daily_summary_hour,weekly_summary').eq('account_id', row.id).maybeSingle()
+        .select('enabled,budget_alerts,bill_alerts,daily_summary,daily_summary_hour,weekly_summary,push_enabled,push_reminder,push_budget,push_bills,push_insights,push_weekly,push_daily,push_amounts,reminder_hour')
+        .eq('account_id', row.id).maybeSingle()
       if (prefError) throw prefError
       const prefs: Prefs = {
-        enabled: pref?.enabled ?? true, budget_alerts: pref?.budget_alerts ?? true, daily_summary: pref?.daily_summary ?? false,
+        enabled: pref?.enabled ?? true, budget_alerts: pref?.budget_alerts ?? true, bill_alerts: pref?.bill_alerts ?? true, daily_summary: pref?.daily_summary ?? false,
         daily_summary_hour: Number(pref?.daily_summary_hour ?? 20), weekly_summary: pref?.weekly_summary ?? false,
+        push_reminder: pref?.push_reminder ?? true, push_budget: pref?.push_budget ?? true, push_bills: pref?.push_bills ?? true, push_insights: pref?.push_insights ?? true,
+        push_weekly: pref?.push_weekly ?? true, push_daily: pref?.push_daily ?? false, push_amounts: pref?.push_amounts ?? false, reminder_hour: Number(pref?.reminder_hour ?? 20),
       }
-      if (!prefs.enabled) continue
+      const devices: Device[] = push && (pref?.push_enabled ?? true) ? await loadDevices(supabase, row.id) : []
       const { data: phone, error: phoneError } = await supabase.from('account_phones').select('id,phone_e164')
         .eq('account_id', row.id).eq('is_primary', true).eq('is_verified', true).maybeSingle()
       if (phoneError) throw phoneError
-      if (!phone?.phone_e164) continue
+      const whatsapp = prefs.enabled && Boolean(phone?.phone_e164)
+      if (!whatsapp && !devices.length) return 0
       const account = { account: { ...row, timezone: row.timezone || 'Asia/Jakarta' }, phone, activeCurrency: 'IDR' } as unknown as AccountContext
-      sent += await alertAccount(supabase, account, prefs, String(phone.phone_e164), send)
-    } catch (error) {
-      errors.push({ accountId: row.id, error: readableError(error) })
-    }
+      const events = await collect(supabase, account, prefs, whatsapp, devices.length > 0)
+      if (!events) return 0
+      if (devices.length) await attempt(() => alertApp(supabase, account, prefs, events, devices, push!))
+      return whatsapp ? alertWhatsApp(supabase, account, prefs, events, String(phone!.phone_e164), send) : 0
+    })
   }
   return { accountsChecked: (data || []).length, sent, errors }
 }

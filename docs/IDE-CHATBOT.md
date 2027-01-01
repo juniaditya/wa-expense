@@ -29,16 +29,6 @@ Aturan untuk semuanya: kode yang menghitung, AI hanya memahami pertanyaan. Kalau
 - Unduh catatan ke Excel.
 - Tombol catat cepat untuk barang yang sering dibeli.
 
-## Notifikasi di aplikasi
-
-Notifikasi yang bisa dinyalakan dan dimatikan per jenis di Pengaturan:
-
-- pengingat mengisi pengeluaran,
-- kategori yang melewati budget,
-- barang termahal bulan ini dan saran analisis lain.
-
-Isinya bisa memakai `analysis.ts`. Supaya muncul saat aplikasi tertutup, perlu izin notifikasi dan kemungkinan versi aplikasi baru.
-
 ## Nota per barang
 
 Satu foto nota masih disimpan sebagai satu total. Dipecah per barang, "makanan termahal" bisa membandingkan menu, bukan hanya nota.

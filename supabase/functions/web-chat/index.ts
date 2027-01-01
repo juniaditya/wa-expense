@@ -1,6 +1,6 @@
 import { createAdminClient } from '../_shared/supabase.ts'
 import { findAccountContextByAuthUserId } from '../_shared/account.ts'
-import { type ReceiptRecord, respond, respondReceipt, selectTransaction } from '../_shared/assistant.ts'
+import { openNotification, type ReceiptRecord, respond, respondReceipt, selectTransaction } from '../_shared/assistant.ts'
 import type { QuickReply } from '../_shared/plan-types.ts'
 import { todayYmd } from '../_shared/date.ts'
 import { readReceiptImage, transcribeVoice } from '../_shared/media.ts'
@@ -51,6 +51,7 @@ const DASHBOARD_ACTIONS: Record<string, string | undefined> = {
   select_transaction: 'Koreksi transaksi dari Analitik',
   set_budget: 'Atur budget dari halaman Budget',
   delete_budget: 'Hapus budget dari halaman Budget',
+  open_notification: 'Buka notifikasi',
 }
 
 const cors = {
@@ -143,10 +144,12 @@ Deno.serve(async (req) => {
     const storagePath = String(body?.storagePath || '').trim()
     const mimeType = String(body?.mimeType || '').trim()
     const transactionId = String(body?.transactionId || '').trim()
+    const notificationId = String(body?.notificationId || '').trim()
 
-    if (!['text', 'image', 'audio', 'select_transaction', 'set_budget', 'delete_budget'].includes(type)) return json({ error: 'Tipe pesan tidak didukung.' }, 400)
+    if (!['text', 'image', 'audio', 'select_transaction', 'set_budget', 'delete_budget', 'open_notification'].includes(type)) return json({ error: 'Tipe pesan tidak didukung.' }, 400)
     if (type === 'text' && !text) return json({ error: 'Pesan kosong.' }, 400)
     if (type === 'select_transaction' && !/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(transactionId)) return json({ error: 'Transaction ID tidak valid.' }, 400)
+    if (type === 'open_notification' && !/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(notificationId)) return json({ error: 'Notifikasi tidak valid.' }, 400)
     if (text.length > APP.maxMessageLength()) return json({ error: `Pesan terlalu panjang. Maksimal ${APP.maxMessageLength()} karakter.` }, 400)
     if (['image', 'audio'].includes(type) && !storagePath) return json({ error: 'Media belum diunggah.' }, 400)
     if (storagePath && !storagePath.startsWith(`${authData.user.id}/`)) return json({ error: 'Media path tidak valid.' }, 403)
@@ -224,7 +227,9 @@ Deno.serve(async (req) => {
         ? { reply: await setBudgetFromDashboard(supabase, account, body), quickReplies: [] as QuickReply[] }
         : type === 'delete_budget'
           ? { reply: await deleteBudgetFromDashboard(supabase, account, body), quickReplies: [] as QuickReply[] }
-          : receipt
+          : type === 'open_notification'
+            ? await openNotification(supabase, request, notificationId)
+            : receipt
             ? await respondReceipt(supabase, request, receipt)
             : await respond(supabase, request)
 

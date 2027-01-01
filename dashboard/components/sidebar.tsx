@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { SignOutForm } from '@/components/sign-out-form'
 import { BarChart3, MessageCircleMore, Settings, WalletCards } from 'lucide-react'
 
 const items = [
@@ -42,9 +43,7 @@ export function Sidebar({ username }: { username: string }) {
         <div className="sidebar-user">
           <strong>{username}</strong>
           <p>Akun pribadi</p>
-          <form action="/auth/signout" method="post">
-            <button className="btn btn-secondary btn-block" type="submit">Keluar</button>
-          </form>
+          <SignOutForm block/>
         </div>
       </aside>
 

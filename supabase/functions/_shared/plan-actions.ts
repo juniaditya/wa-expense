@@ -804,7 +804,10 @@ export async function executePlan(
     } else if (item.kind === 'notify') {
       const column = { weekly: 'weekly_summary', daily: 'daily_summary', budget: 'budget_alerts', all: 'enabled' }[item.what]
       const { data, error } = await supabase.from('notification_preferences').upsert({
-        account_id: account.account.id, [column]: item.on, updated_at: new Date().toISOString(),
+        account_id: account.account.id, [column]: item.on,
+        // "Matikan" berarti berhenti di mana pun, termasuk di aplikasi.
+        ...(item.what === 'all' ? { push_enabled: item.on } : item.on ? {} : { [{ weekly: 'push_weekly', daily: 'push_daily', budget: 'push_budget' }[item.what]]: false }),
+        updated_at: new Date().toISOString(),
       }, { onConflict: 'account_id' }).select('enabled').single()
       if (error) throw error
       finish(item, item.on && data?.enabled === false ? '\n   ⚠️ Notifikasi utama masih mati. Tulis *nyalakan semua notifikasi*.' : '')
