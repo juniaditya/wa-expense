@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Membuat rilis aplikasi Android: bangun, tanda tangani, periksa, lalu simpan di folder versinya.
+# Membuat rilis aplikasi Android: uji buka, bangun, tanda tangani, periksa, lalu simpan di folder versinya.
 #   WA_EXPENSE_KUNCI=/folder/kunci ANDROID_HOME=/folder/sdk aplikasi/rilis.sh 1.0.1
 set -euo pipefail
 akar=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,7 +20,7 @@ if [[ $versi != "$lama" ]]; then
   sed -i "s/^nama=.*/nama=$versi/; s/^kode=.*/kode=$kode/" "$proyek/versi.properties"
 fi
 
-"${GRADLE:-$proyek/gradlew}" -p "$proyek" --no-daemon -q clean assembleRelease
+"${GRADLE:-$proyek/gradlew}" -p "$proyek" --no-daemon -q clean testReleaseUnitTest assembleRelease
 hasil=$proyek/app/build/outputs/apk/release/app-release.apk
 
 alat=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
