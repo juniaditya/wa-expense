@@ -1,5 +1,5 @@
 import type { AccountContext, CategoryRecord, CurrencyCode } from './types.ts'
-import type { Action, Fields, Find, PlanState, ReportMetric, ReportQuery } from './plan-types.ts'
+import type { Action, Ask, Fields, Find, PlanState, ReportMetric, ReportQuery } from './plan-types.ts'
 import { hasAmountLikeToken, parseAmount } from './amount.ts'
 import { explicitCurrency, findBudgetCategory, isTotalBudgetRequest, looksLikeBudgetCommand, repeatRequest, resolveMonth } from './budgets.ts'
 import { matchCategoryByText } from './categories.ts'
@@ -51,6 +51,40 @@ export function plainAdvice(message: string, account: AccountContext): Action[] 
   const rest = text.replace(/\b(?:hari ini|aku|saya|gue|gw|masih|boleh|bisa|aman|jajan|belanja|habisin|ngabisin|keluar|pakai|pake|berapa|brp|lagi|sih|ya|kak|dong)\b/g, '').trim()
   return !rest && /\b(?:boleh|bisa|aman)\b/.test(text) && /\b(?:berapa|brp)\b/.test(text) ? [{ do: 'advise', amount: null, month }] : null
 }
+
+const ANALYSIS: Array<[Ask['kind'], RegExp]> = [
+  ['why', /^(?:kenapa|knp|mengapa|kok)\b(?=.*\b(?:naik|turun|boros|banyak|besar|tinggi|membengkak|bengkak)\b)/],
+  ['often', /^(?:seberapa|se) ?sering\b/],
+  ['save', /\bhemat berapa\b|\bhemat\b.*\bdikurangi\b/],
+  ['enough', /\bcukup\b.*\bakhir bulan\b|^budget\b.*\blewat berapa\b/],
+  ['expensive', /\b(?:termahal|paling mahal|mahal)\b/],
+  ['category', /^(?:tolong )?(?:analisis|analisa|analisakan|analisiskan|bedah)\b/],
+]
+const ANALYSIS_WORDS = /\b(?:kenapa|knp|mengapa|kok|naik|turun|boros|banyak|besar|tinggi|membengkak|bengkak|lebih|jadi|seberapa|sering|hemat|berapa|kalau|kalo|dikurangi|cukup|gak|ga|nggak|tidak|sampai|akhir|budget|lewat|termahal|paling|mahal|tolong|analisis|analisa|analisakan|analisiskan|bedah|cek|lihat|tampilkan|daftar|apa|saja|aja|kategori|barang|semua|pengeluaran|belanjaan|aku|saya|ku|beli|jajan|minum|makannya|bulan|ini|lalu|kemarin|kali|lipat|yang|yg|di|ya|sih|dong|untuk)\b/g
+
+/** Analisis dengan kalimat baku, termasuk isi tombol pilihannya. Ada kata yang tidak dikenali: null, biar AI yang membaca. */
+export function plainAnalysis(message: string, account: AccountContext, categories: CategoryRecord[]): Action[] | null {
+  const zone = account.account.timezone
+  const text = normalizeRuleText(message).replace(/[.,%]/g, ' ').replace(/\s+/g, ' ').trim()
+  const kind = ANALYSIS.find(([, pattern]) => pattern.test(text))?.[0]
+  if (!kind || hasAmountLikeToken(message.replace(/\b(?:20\d\d|\d+ ?%|\d+(?:[.,]\d)?x lipat)/g, ' ')) || NOT_ANALYSIS.test(text)) return null
+  const named = resolveNamedMonthRange(message, zone)
+  const range = /\bbulan (?:lalu|kemarin)\b/.test(text) ? dateRange('last_month', zone) : named || dateRange('month', zone)
+  let rest = text.replace(ANALYSIS_WORDS, ' ')
+  if (named) rest = rest.replace(MONTH_WORD, ' ')
+  rest = rest.replace(/\b\d+x?\b|</g, ' ').replace(/\s+/g, ' ').trim()
+  const base = { do: 'analyze' as const, kind, from: range.start, to: range.end }
+  if (kind === 'often' || kind === 'save') return rest && rest.split(' ').length <= 3 ? [{ ...base, text: rest }] : null
+  if (!rest) return [base]
+  const main = categories.find((c) => !c.parent_id && [normalizeRuleText(c.name), c.name.split(/ & |, /)[0].toLowerCase()].includes(rest))
+    || (/^(?:makan|makanan|jajan|jajanan)$/.test(rest) ? categories.find((c) => !c.parent_id && /^makan/i.test(c.name)) : null)
+  if (main) return [{ ...base, category: main.name }]
+  const sub = categories.find((c) => c.parent_id && [normalizeRuleText(c.name), ...c.name.split(/ & |, /).map((part) => part.toLowerCase())].includes(rest))
+  const parent = sub && categories.find((c) => c.id === sub.parent_id)
+  return parent ? [{ ...base, category: parent.name, sub: sub!.name }] : null
+}
+/** Periode dan maksud yang tidak ditangani aturan baku. */
+const NOT_ANALYSIS = /\b(?:hari|minggu|tahun|banding\w*|dan|terus|hapus|ubah|ganti|catat)\b|\b(?:aman|kalau beli)\b/
 
 /** Tagihan rutin dan notifikasi dengan kalimat baku, termasuk isi tombol saran. */
 export function plainBills(message: string, account: AccountContext): Action[] | null {

@@ -1,11 +1,12 @@
 import type { AdminClient } from './supabase.ts'
 import type { AccountContext, CategoryRecord, CurrencyCode } from './types.ts'
-import type { Action, PlanItem, PlanState, QuickReply, Reply, Row } from './plan-types.ts'
+import type { Action, Option, PlanItem, PlanState, QuickReply, Reply, Row } from './plan-types.ts'
 import { loadAvailableCategories } from './categories.ts'
+import { type About, nextOptions } from './analysis.ts'
 import { handleStaticCommands } from './commands.ts'
 import { AI } from './config.ts'
 import { todayYmd } from './date.ts'
-import { localPlan, plainAdvice, plainAmend, plainBills, plainCurrency, plainRecords, plainReport } from './local-plan.ts'
+import { localPlan, plainAdvice, plainAmend, plainAnalysis, plainBills, plainCurrency, plainRecords, plainReport } from './local-plan.ts'
 import { normalizeRuleText } from './normalize.ts'
 import { amendItem, changeItem, executePlan, lastRows, parseActions, readyToEdit, replaces, resolveActions, resolvePaid, type Resolved } from './plan-actions.ts'
 import { askCategory, cardButtons, formatCard, formatSaved, rowLine } from './plan-format.ts'
@@ -22,7 +23,10 @@ const NO_ONLY = /^(?:batal|batalkan|batalin|cancel|jangan|tidak|nggak|enggak|gak
 const UNDO_WORD = /^(?:batal|batalkan|batalin|cancel|tidak jadi|nggak jadi|gak jadi|ga jadi)(?: (?:dong|deh|aja|saja))*$/
 const SHOWN_CHOICES = 8
 
-const only = (reply: string, quickReplies: QuickReply[] = []): Reply => ({ reply, quickReplies })
+/** about: hal yang sedang dibahas, dasar tiga pilihan analisis di bawah balasan. */
+type Answer = Reply & { about?: About; /** Pilihan sebelumnya masih berlaku. */ keep?: boolean }
+
+const only = (reply: string, quickReplies: QuickReply[] = []): Answer => ({ reply, quickReplies })
 const clean = (message: string) => normalizeRuleText(message).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
 
 function looksLikeDump(message: string) {
@@ -104,8 +108,20 @@ function failure(lines: string[], left: PlanItem[]): Reply {
 
 const AFTER_SAVE: QuickReply[] = [{ label: '↩️ Urungkan', value: 'undo' }, { label: 'Lihat hari ini', value: 'pengeluaran hari ini' }]
 
+/** Kategori dengan nominal terbesar yang dibahas; mata uangnya mengikuti catatan terbanyak. */
+function aboutRecords(records: RecordItem[]): About | undefined {
+  const count = (currency: CurrencyCode) => records.filter((item) => item.currency === currency).length
+  const currency = [...records].sort((a, b) => count(b.currency) - count(a.currency))[0]?.currency
+  const totals = new Map<string, number>()
+  const mine = records.filter((item) => item.currency === currency && item.category)
+  for (const item of mine) totals.set(item.category!.name, (totals.get(item.category!.name) || 0) + item.amount)
+  const category = [...totals].sort((a, b) => b[1] - a[1])[0]?.[0]
+  const main = mine.filter((item) => item.category!.name === category).sort((a, b) => b.amount - a.amount)[0]
+  return main && { category: category!, item: main.item || main.merchant, currency }
+}
+
 /** Simpan tanpa menunggu persetujuan: pengeluaran yang diketik, atau perbaikan atas yang baru saja dicatat. */
-async function saveNow(supabase: AdminClient, req: Request, items: PlanItem[]): Promise<Reply & { failed: boolean }> {
+async function saveNow(supabase: AdminClient, req: Request, items: PlanItem[]): Promise<Answer & { failed: boolean }> {
   const { done, left, failed } = await run(supabase, req.account, items)
   if (failed) return { ...failure(done.lines, left), failed }
   const records = items.filter((item): item is RecordItem => item.kind === 'record')
@@ -114,7 +130,7 @@ async function saveNow(supabase: AdminClient, req: Request, items: PlanItem[]): 
     return { ...only(`${gone ? '🗑️ *Terhapus*' : '✅ *Diperbaiki*'}\n\n${done.lines.join('\n\n')}`, [{ label: 'Lihat hari ini', value: 'pengeluaran hari ini' }]), failed }
   }
   const welcome = await isFirstRecord(supabase, req.account, done.batch.length) ? `\n\n${formatFirstRecord(req.web)}` : ''
-  return { ...only(formatSaved(done.lines, records, req.web) + welcome, AFTER_SAVE), failed }
+  return { ...only(formatSaved(done.lines, records, req.web) + welcome, AFTER_SAVE), failed, about: welcome ? undefined : aboutRecords(records) }
 }
 
 /** Batalkan penyimpanan terakhir. null bila yang terakhir terjadi bukan penyimpanan, jadi harus ditanyakan dulu. */
@@ -132,7 +148,7 @@ async function undoLast(supabase: AdminClient, req: Request, state: PlanState, t
   return only(`↩️ *Tidak jadi dicatat*\n\n${rows.map((row) => `• ${rowLine(row, today)}`).join('\n')}`, [{ label: 'Lihat hari ini', value: 'pengeluaran hari ini' }])
 }
 
-async function confirm(supabase: AdminClient, req: Request, state: PlanState): Promise<Reply> {
+async function confirm(supabase: AdminClient, req: Request, state: PlanState): Promise<Answer> {
   const { account } = req
   const unclear = state.plan!.items.filter((item) => item.kind === 'record' && !item.category)
   if (unclear.length) {
@@ -157,9 +173,10 @@ async function confirm(supabase: AdminClient, req: Request, state: PlanState): P
   if (failed) return failure(done.lines, left)
   const deleted = items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete' || item.kind === 'bill_delete')
   const welcome = await isFirstRecord(supabase, account, done.batch.length) ? `\n\n${formatFirstRecord(req.web)}` : ''
-  return only(`${deleted ? '🗑️ *Terhapus*' : '✅ *Tersimpan*'}\n\n${done.lines.join('\n\n')}${welcome}`, done.batch.length ? AFTER_SAVE
+  const saved = items.filter((item): item is RecordItem => item.kind === 'record')
+  return { ...only(`${deleted ? '🗑️ *Terhapus*' : '✅ *Tersimpan*'}\n\n${done.lines.join('\n\n')}${welcome}`, done.batch.length ? AFTER_SAVE
     : items.some((item) => item.kind === 'bill_set' || item.kind === 'bill_delete') ? [{ label: 'Lihat tagihan', value: 'daftar tagihan' }]
-    : [{ label: 'Lihat bulan ini', value: 'pengeluaran bulan ini' }])
+    : [{ label: 'Lihat bulan ini', value: 'pengeluaran bulan ini' }]), about: saved.length && !welcome ? aboutRecords(saved) : undefined }
 }
 
 function listAll(items: PlanItem[], today: string) {
@@ -170,7 +187,7 @@ function listAll(items: PlanItem[], today: string) {
 }
 
 /** Gabungkan hasil ke rencana yang menunggu, lalu susun satu balasan. */
-async function present(supabase: AdminClient, req: Request, resolved: Resolved, categories: CategoryRecord[], before: Reply[] = []): Promise<Reply> {
+async function present(supabase: AdminClient, req: Request, resolved: Resolved, categories: CategoryRecord[], before: Answer[] = []): Promise<Answer> {
   const { account, web } = req
   const today = todayYmd(account.account.timezone)
   const notes: string[] = []
@@ -236,12 +253,14 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
     parts.push(pick.reply)
     buttons = pick.quickReplies
   }
-  return only(parts.join('\n\n') || '❓ Bisa diperjelas maksudnya?', buttons)
+  // Selama masih ada yang harus dijawab, angka dan tombolnya hanya untuk itu.
+  const busy = next?.plan || resolved.offer || resolved.select || resolved.target
+  return { ...only(parts.join('\n\n') || '❓ Bisa diperjelas maksudnya?', buttons), about: busy ? undefined : resolved.about || before.at(-1)?.about }
 }
 
 async function understand(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[], recent: Row[]) {
   const { account, message } = req
-  const local = plainAmend(message, account, state, categories, recent.length) || plainAdvice(message, account) || plainBills(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
+  const local = plainAmend(message, account, state, categories, recent.length) || plainAnalysis(message, account, categories) || plainAdvice(message, account) || plainBills(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
   if (local) return { actions: local, provider: null, model: null }
   if (AI.enabled()) {
     try {
@@ -264,7 +283,7 @@ async function propose(supabase: AdminClient, req: Request, state: PlanState, ca
   if (req.review) return present(supabase, req, await resolveActions(supabase, ctx, understood.actions), categories)
 
   // Pengeluaran disimpan lebih dulu, supaya jawaban lain di pesan yang sama sudah ikut menghitungnya.
-  const before: Reply[] = []
+  const before: Answer[] = []
   const records = understood.actions.filter((action) => action.do === 'record')
   const items = (records.length ? await resolveActions(supabase, ctx, records) : nothing()).items.map((item) => ({ ...item, direct: true }) as RecordItem)
   const ready = items.filter(isReady)
@@ -294,8 +313,31 @@ async function propose(supabase: AdminClient, req: Request, state: PlanState, ca
 
 const nothing = (): Resolved => ({ items: [], amends: [], drops: [], answers: [] })
 
+/** Tempelkan pilihan analisis ke balasan. Gagal menyiapkannya tidak boleh mengganggu balasan utamanya. */
+async function withOptions(supabase: AdminClient, req: Request, answer: Answer): Promise<Reply> {
+  const { about, reply, quickReplies, keep } = answer
+  if (keep) return only(reply, quickReplies)
+  let options: Option[] = []
+  try {
+    const { state } = await loadState(supabase, req.account)
+    if (about && !state.quiet) options = await nextOptions(supabase, req.account, about, await loadAvailableCategories(supabase, req.account.account.id))
+    // Angka selalu merujuk ke pilihan di balasan terakhir, jadi yang lama dibuang.
+    if (options.length || state.next) await changeState(supabase, req.account, (now) => ({ ...now, next: options.length ? { at: Date.now(), options } : undefined }))
+  } catch (error) {
+    console.error('Pilihan analisis gagal disiapkan:', error)
+    return only(reply, quickReplies)
+  }
+  if (!options.length) return only(reply, quickReplies)
+  const buttons = [...options.map(({ label }) => ({ label, value: label })), ...quickReplies.filter((item) => item.value === 'undo')]
+  return only(req.web ? reply : `${reply}\n\n*Mau lihat?* Balas angkanya.\n${options.map(({ label }, i) => `${i + 1}️⃣ ${label}`).join('\n')}`, buttons)
+}
+
 /** Pintu masuk semua pesan teks dan voice note, dari WhatsApp maupun Web Chat. Pengeluaran yang diketik langsung tersimpan. */
 export async function respond(supabase: AdminClient, req: Request): Promise<Reply> {
+  return withOptions(supabase, req, await answer(supabase, req))
+}
+
+async function answer(supabase: AdminClient, req: Request): Promise<Answer> {
   const { account, web } = req
   const text = clean(req.message)
   const today = todayYmd(account.account.timezone)
@@ -352,6 +394,21 @@ export async function respond(supabase: AdminClient, req: Request): Promise<Repl
     return only('✖️ Tidak ada yang berubah.')
   }
 
+  const quiet = text.match(/^(?:(matikan|stop|hentikan|nyalakan|aktifkan) saran(?: chat)?|(?:jangan|tidak usah|ga usah|gak usah) (?:kasih|beri) saran(?: lagi)?)$/)
+  if (quiet) {
+    const on = /^(?:nyala|aktif)/.test(quiet[1] || '')
+    await changeState(supabase, account, (now) => ({ ...now, quiet: on ? undefined : true }))
+    return only(on ? '💡 *Saran dinyalakan*\n\nPilihan analisis muncul lagi setelah mencatat.' : '🔕 *Saran dimatikan*\n\nAnalisis tetap bisa diminta, misalnya *analisis makanan*. Mau lagi? Tulis *nyalakan saran*.')
+  }
+  const offered = !waiting && fresh(state.next?.at, PLAN_TTL) ? state.next!.options : []
+  const number = text.match(/^(?:nomor |no |yang )?(\d)$/)
+  const chosen = offered.find(({ label }, i) => number ? Number(number[1]) === i + 1 : clean(label) === text)
+  if (chosen) {
+    const categories = await loadAvailableCategories(supabase, account.account.id)
+    return propose(supabase, { ...req, review: false, message: chosen.label }, state, categories, { actions: [{ do: 'analyze', ...chosen.ask }], provider: null, model: null })
+  }
+  if (number && offered.length) return { ...only(`❓ Pilih angka 1${offered.length > 1 ? `–${offered.length}` : ''}.\n\n${offered.map(({ label }, i) => `${i + 1}️⃣ ${label}`).join('\n')}`), keep: true }
+
   const fixed = await handleStaticCommands(supabase, account, req.message)
   if (fixed) return only(fixed)
   if (looksLikeDump(req.message)) return only(formatStructuredInputRejected())
@@ -382,13 +439,13 @@ export type ReceiptRecord = { amount: number; currency: CurrencyCode; merchant: 
 /** Foto struk: datanya sudah terbaca, jadi langsung disiapkan untuk dikonfirmasi. */
 export async function respondReceipt(supabase: AdminClient, req: Request, record: ReceiptRecord): Promise<Reply> {
   const [{ state }, categories] = await Promise.all([loadState(supabase, req.account), loadAvailableCategories(supabase, req.account.account.id)])
-  return propose(supabase, { ...req, review: true }, state, categories, {
+  return withOptions(supabase, req, await propose(supabase, { ...req, review: true }, state, categories, {
     provider: null, model: null,
     actions: [{
       do: 'record', amount: record.amount, currency: record.currency, date: record.date,
       merchant: record.merchant || undefined, item: record.item || undefined, payment: record.payment || undefined,
     }],
-  })
+  }))
 }
 
 /** Transaksi yang dipilih di halaman Analitik, siap dikoreksi lewat chat. */
@@ -397,6 +454,6 @@ export async function selectTransaction(supabase: AdminClient, account: AccountC
   const found = (await findTransactions(supabase, account, { id: transactionId }, categories))[0]
   if (!found) return only('Transaksi tidak ditemukan atau sudah dihapus.')
   const row = toRow(found, categories)
-  await changeState(supabase, account, (now) => ({ ...now, target: { at: Date.now(), row } }))
+  await changeState(supabase, account, (now) => ({ ...now, target: { at: Date.now(), row }, next: undefined }))
   return only(readyToEdit(row))
 }

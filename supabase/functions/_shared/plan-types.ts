@@ -45,6 +45,18 @@ export type ReportQuery = {
   sort: 'time_desc' | 'time_asc' | 'amount_desc' | 'amount_asc'
 }
 
+/** Analisis yang bisa diminta atau dipilih. Periodenya selalu pasti. */
+export type Ask = {
+  kind: 'category' | 'expensive' | 'why' | 'often' | 'save' | 'enough'
+  category?: string
+  sub?: string
+  text?: string
+  from: string
+  to: string
+  currency?: CurrencyCode
+}
+export type Option = { label: string; ask: Ask }
+
 type BudgetScope = { category: string; sub?: string | null; month: string; currency?: CurrencyCode | null }
 
 /** Hasil pemahaman pesan. Belum ada yang dijalankan pada tahap ini. */
@@ -67,6 +79,7 @@ export type Action =
   | { do: 'notify'; what: NotifyKind; on: boolean }
   | { do: 'report'; query: ReportQuery }
   | { do: 'insight' }
+  | ({ do: 'analyze' } & Ask)
   | { do: 'unsupported'; what: 'income' | 'reminder' | 'recurring' | 'export' | 'other' }
   | { do: 'ask'; question: string }
   | { do: 'chat'; kind: 'greeting' | 'thanks' | 'other' }
@@ -152,6 +165,10 @@ export type PlanState = {
   batchAt?: number
   /** Hal terakhir yang terjadi adalah penyimpanan itu, jadi "undo" pasti maksudnya. */
   undo?: boolean
+  /** Pilihan analisis yang ditawarkan balasan terakhir; "1" berarti yang pertama. */
+  next?: { at: number; options: Option[] }
+  /** Pengguna meminta saran tidak ditampilkan. */
+  quiet?: boolean
 }
 
 export type QuickReply = { label: string; value: string; tone?: 'default' | 'primary' | 'danger' }

@@ -35,7 +35,9 @@ AKSI
 {"do":"currency","currency":"JPY"} = ganti mata uang aktif.
 {"do":"report","metric":M,"from":"YYYY-MM-DD","to":"YYYY-MM-DD","vs_from":"...","vs_to":"...","find":F,"limit":20,"sort":"time_desc|time_asc|amount_desc|amount_asc"} = pertanyaan tentang pengeluaran.
  M: total, count (berapa kali), list (rincian), largest, top_categories, top_merchants, recent, average (rata-rata per hari), compare (from/to = periode yang ditanya, biasanya yang lebih baru; vs_* = pembanding).
-{"do":"insight"} = minta analisis pola atau boros di mana.
+{"do":"insight"} = minta ringkasan pintar atau insight umum.
+{"do":"analyze","kind":K,"category":"...","sub":"...","text":"nama barang","from":"YYYY-MM-DD","to":"YYYY-MM-DD"} = minta analisis, bukan sekadar angka. Pakai ini, bukan report, untuk pertanyaan kenapa, habis buat apa, seberapa sering, atau harga yang tidak wajar. Hilangkan category untuk semua pengeluaran; sub hanya bila disebut.
+ K: category (analisis/bedah kategori, boros di mana, habis buat apa), expensive (daftar barang mahal, termahal, atau harganya tidak wajar), why (kenapa naik/turun/boros/lebih besar), often (seberapa sering atau berapa kali beli suatu barang; isi text), save (hemat berapa kalau dikurangi; isi text), enough (budget cukup sampai akhir bulan atau tidak).
 {"do":"bill_set","name":"Kos","amount":1500000,"day":1,"category":"...","sub":"..."} = tagihan bulanan yang diingatkan ("ingatkan kos 1,5jt tiap tanggal 1", "netflix 54rb tiap tgl 5", "tagihan kos jadi 1,6jt"). day = tanggal 1-31. Hilangkan amount/day yang tidak disebut.
 {"do":"bill_delete","name":"Netflix"} = berhenti diingatkan / hapus tagihan rutin. Bila menyebut kapan ("hapus tagihan listrik kemarin"), itu transaksi: pakai delete.
 {"do":"bill_paid","name":"Kos","date":"YYYY-MM-DD"} = bilang sudah membayar tagihan TANPA menyebut nominal ("kos udah dibayar kemarin"). Dengan nominal = record.
@@ -59,7 +61,7 @@ ATURAN
 - Jika ada BARU DICATAT dan pesan mengoreksinya ("eh bensinnya 45rb", "kopinya kemarin deh"), pakai edit atau delete dengan find {"recent":nomornya}; nilai baru, termasuk tanggal, masuk ke set. Barang lain yang belum ada di situ tetap record.
 - Pertanyaan lanjutan pendek ("yang qris saja") melanjutkan LAPORAN SEBELUMNYA: salin filter dan periodenya, lalu ubah yang diminta.
 - Bulan tanpa tahun = kejadian terakhirnya yang tidak lewat dari hari ini. Rentang bulan: from tanggal 1 bulan pertama, to hari terakhir bulan akhir.
-- Laporan tanpa periode = bulan ini.
+- Laporan dan analisis tanpa periode = bulan ini.
 - Jangan mengarang nominal. Pengeluaran tanpa nominal: ask.
 - Setiap barang yang punya harga sendiri = satu record sendiri. JANGAN menjumlahkan beberapa barang ke satu record, walau dibeli atau dibayar bersamaan. Metode bayar di akhir belanjaan berlaku untuk semua barangnya.
 - Kata benda yang disebut pengguna (grab, gofood, kopi) WAJIB masuk ke text pada F. Jangan melebarkan pencarian.

@@ -37,6 +37,11 @@ const TOPICS: Topic[] = [
     more: ['berapa kali beli kopi bulan ini', 'bandingkan makan Oktober dan November', 'pengeluaran Juli sampai Desember'],
   },
   {
+    id: 'analisis', nav: 'Analisis', title: 'Lihat polanya', text: 'Setelah mencatat, bot menawarkan analisis yang cocok. Balas angkanya.',
+    chat: [{ me: 'bakmi 95k' }, { bot: '✅ *Tercatat*\n\n*Bakmi* · *Rp95.000*\n\n*Mau lihat?* Balas angkanya.\n1️⃣ Analisis makanan bulan ini\n2️⃣ Makanan termahal bulan ini\n3️⃣ Kenapa makanan naik 18%' }, { me: '1' }, { bot: '📊 *Makanan bulan ini*\n\n*Rp1.240.000* · 31x\n🔺 Naik 18% dari 1–25 Nov\n\n*Kopi & Kafe* · Rp520.000\n▓▓▓▓░░░░░░ 42%' }],
+    more: ['kenapa bulan ini boros', 'seberapa sering beli kopi', 'matikan saran'],
+  },
+  {
     id: 'ubah', nav: 'Ubah', title: 'Ubah atau hapus', text: 'Sebut barangnya dan apa yang benar. Catatan lama baru berubah setelah kamu balas YA.',
     chat: [{ me: 'bensin kemarin harusnya 48k' }, { bot: '📝 *Cek dulu, belum disimpan*\n\n✏️ *Bensin* · kemarin\n   Rp50.000 → *Rp48.000*' }, { me: 'YA' }],
     more: ['hapus makan kemarin', 'semua grab bulan ini jadi Transportasi'],
