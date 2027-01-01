@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "id.waexpense.app",
+      "sha256_cert_fingerprints": ["7F:15:72:66:21:67:56:A6:11:0E:1B:88:DF:07:13:25:51:7F:A6:B2:6C:6F:5E:57:62:99:1E:7E:3E:9E:33:94"]
+    }
+  }
+]

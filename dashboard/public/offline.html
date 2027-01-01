@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f9fa">
+<title>Sedang offline</title>
+<style>
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; box-sizing: border-box; text-align: center; background: #f5f7f9; color: #101416; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+  .mark { width: 64px; height: 64px; display: grid; place-items: center; border-radius: 20px; background: #0f8f65; color: #fff; font-size: 24px; font-weight: 800; }
+  h1 { margin: 10px 0 0; font-size: 22px; }
+  p { margin: 0 0 10px; color: #5b6965; line-height: 1.5; }
+  button { min-height: 48px; padding: 0 24px; border: 0; border-radius: 14px; background: #0f7f5b; color: #fff; font: inherit; font-weight: 700; }
+</style>
+</head>
+<body>
+  <div class="mark" aria-hidden="true">Rp</div>
+  <h1>Tidak ada internet</h1>
+  <p>Catatanmu aman. Sambungkan lagi untuk membukanya.</p>
+  <button type="button" onclick="location.reload()">Coba lagi</button>
+  <script>addEventListener('online', () => location.reload())</script>
+</body>
+</html>

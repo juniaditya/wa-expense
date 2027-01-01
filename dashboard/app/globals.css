@@ -431,3 +431,8 @@ th { font-size: 12px; }
     font-size: 14px;
   }
 }
+
+.settings-app { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px 16px; }
+.settings-app .settings-notification-head, .settings-app .muted { margin-bottom: 0; }
+.settings-app-download { min-height: 48px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+@media (max-width: 760px) { .settings-app-download { width: 100%; } }
