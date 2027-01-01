@@ -47,7 +47,7 @@ export type ReportQuery = {
 
 /** Analisis yang bisa diminta atau dipilih. Periodenya selalu pasti. */
 export type Ask = {
-  kind: 'category' | 'expensive' | 'why' | 'often' | 'save' | 'enough'
+  kind: 'category' | 'expensive' | 'why' | 'often' | 'save' | 'enough' | 'weekend' | 'forecast' | 'small' | 'nospend' | 'tips'
   category?: string
   sub?: string
   text?: string
@@ -55,7 +55,8 @@ export type Ask = {
   to: string
   currency?: CurrencyCode
 }
-export type Option = { label: string; ask: Ask }
+/** key diisi bila keadaannya berubah dan pantas ditawarkan lagi, misalnya budget yang baru saja lewat. */
+export type Option = { label: string; ask: Ask; key?: string }
 
 type BudgetScope = { category: string; sub?: string | null; month: string; currency?: CurrencyCode | null }
 
@@ -79,8 +80,10 @@ export type Action =
   | { do: 'notify'; what: NotifyKind; on: boolean }
   | { do: 'report'; query: ReportQuery }
   | { do: 'insight' }
+  /** "Kopi kayak biasa": harganya dicari dari catatan, lalu menjadi record biasa. */
+  | { do: 'usual'; text: string; payment?: string; date?: string }
   | ({ do: 'analyze' } & Ask)
-  | { do: 'unsupported'; what: 'income' | 'reminder' | 'recurring' | 'export' | 'other' }
+  | { do: 'unsupported'; what: 'income' | 'returned' | 'cash' | 'saving' | 'others' | 'reminder' | 'recurring' | 'export' | 'other' }
   | { do: 'ask'; question: string }
   | { do: 'chat'; kind: 'greeting' | 'thanks' | 'other' }
 
@@ -167,6 +170,8 @@ export type PlanState = {
   undo?: boolean
   /** Pilihan analisis yang ditawarkan balasan terakhir; "1" berarti yang pertama. */
   next?: { at: number; options: Option[] }
+  /** Analisis yang baru dibuka atau ditawarkan, terbaru di depan, supaya saran bergilir. */
+  seen?: { at: number; keys: string[] }
   /** Pengguna meminta saran tidak ditampilkan. */
   quiet?: boolean
 }

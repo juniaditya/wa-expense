@@ -12,11 +12,22 @@ Aturan untuk semuanya: kode yang menghitung, AI hanya memahami pertanyaan. Kalau
 
 ## Paket 2
 
-- **Bocor halus**: jumlah dari banyak belanja kecil.
-- **Perkiraan akhir bulan**: total bila polanya berlanjut.
+- **Bocor halus** (dibuat): jumlah dari banyak belanja kecil.
+- **Perkiraan akhir bulan** (dibuat, juga bulan depan): total bila polanya berlanjut.
 - **Simulasi hemat** (dibuat): "kopi 15x jadi 8x = hemat berapa".
 - **Langganan tersembunyi**: pembayaran berulang yang belum jadi tagihan rutin.
-- **Pola hari**: hari kerja dibanding akhir pekan.
+- **Pola hari** (dibuat): hari kerja dibanding akhir pekan.
+
+## Uang masuk dan tujuan
+
+- Catat pemasukan, supaya "uangku tinggal berapa" bisa dijawab.
+- Utang-piutang: siapa yang belum membayar. Sekarang uang yang kembali hanya ditolak dengan penjelasan.
+- Target tabungan dengan progresnya.
+
+## Aplikasi
+
+- Unduh catatan ke Excel.
+- Tombol catat cepat untuk barang yang sering dibeli.
 
 ## Notifikasi di aplikasi
 

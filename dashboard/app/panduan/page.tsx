@@ -39,7 +39,7 @@ const TOPICS: Topic[] = [
   {
     id: 'analisis', nav: 'Analisis', title: 'Lihat polanya', text: 'Setelah mencatat, bot menawarkan analisis yang cocok. Balas angkanya.',
     chat: [{ me: 'bakmi 95k' }, { bot: '✅ *Tercatat*\n\n*Bakmi* · *Rp95.000*\n\n*Mau lihat?* Balas angkanya.\n1️⃣ Analisis makanan bulan ini\n2️⃣ Makanan termahal bulan ini\n3️⃣ Kenapa makanan naik 18%' }, { me: '1' }, { bot: '📊 *Makanan bulan ini*\n\n*Rp1.240.000* · 31x\n🔺 Naik 18% dari 1–25 Nov\n\n*Kopi & Kafe* · Rp520.000\n▓▓▓▓░░░░░░ 42%' }],
-    more: ['kenapa bulan ini boros', 'seberapa sering beli kopi', 'matikan saran'],
+    more: ['kenapa bulan ini boros', 'cara hemat paling terasa', 'perkiraan akhir bulan', 'matikan saran'],
   },
   {
     id: 'ubah', nav: 'Ubah', title: 'Ubah atau hapus', text: 'Sebut barangnya dan apa yang benar. Catatan lama baru berubah setelah kamu balas YA.',

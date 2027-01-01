@@ -129,7 +129,9 @@ test('masih ada yang menunggu jawaban: tidak ada pilihan, dan angka tidak salah 
   await say('batal')
   await say('kopi 18k')
   assert.match((await say('9')).reply, /Pilih angka 1–3/)
-  assert.match((await say('2️⃣')).reply, /Kopi bulan ini: 10x/)
+  const second = options()[1]
+  assert.match((await say('2️⃣')).reply, /\*/)
+  assert.ok(!options().includes(second))
 })
 
 test('saran bisa dimatikan dan dinyalakan lagi, analisis tetap bisa diminta', async () => {
@@ -209,10 +211,12 @@ test('keluaran AI untuk analisis disaring', () => {
 test('pilihan untuk subkategori membuka subkategori itu, bukan induknya', async () => {
   history()
   assert.match((await say('analisis kopi')).reply, /1️⃣ Seberapa sering beli kopi bulan ini/)
-  const { reply } = await say('1')
-  const at = reply.match(/(\d)️⃣ Analisis kopi & kafe bulan ini/)
-  assert.ok(at, reply)
-  assert.match((await say(at![1])).reply, /Kopi & kafe bulan ini\*\n\n\*Rp144\.000\* · 8x/)
+  await say('1')
+  const { nextOptions } = await import('./analysis.ts')
+  const offered = await nextOptions(db.client, account, { category: 'Makanan & Minuman', sub: 'Kopi & Kafe', currency: 'IDR' }, categories)
+  assert.equal(offered[0].label, 'Analisis kopi & kafe bulan ini')
+  assert.equal(offered[0].ask.sub, 'Kopi & Kafe')
+  assert.match((await say(offered[0].label)).reply, /Kopi & kafe bulan ini\*\n\n\*Rp144\.000\* · 8x/)
 })
 
 test('kategori terbawa dari obrolan sebelumnya tidak menghasilkan jawaban kosong', async () => {
@@ -222,4 +226,108 @@ test('kategori terbawa dari obrolan sebelumnya tidak menghasilkan jawaban kosong
   const ask = async (message: string) => (await resolveActions(db.client, { account, categories, message, messageLogId: 'x', web: false, state: {} } as any, [{ do: 'analyze', kind: 'why', category: 'Kesehatan', ...range }] as any)).answers.join()
   assert.match(await ask('bulan ini kok lebih gede ya'), /Pengeluaran naik/)
   assert.match(await ask('kesehatan kok lebih gede ya'), /Belum ada catatan/)
+})
+
+test('saran bergilir: yang baru ditawarkan tidak langsung diulang, topiknya tetap ada', async () => {
+  history()
+  for (let d = 1; d <= 3; d++) tx('Bensin', 50000, `2026-12-${two(d + 10)}`, '3', '6')
+  await say('kopi 18k')
+  const first = options()
+  await say('kopi 18k')
+  const second = options()
+  assert.equal(second.length, 3)
+  assert.ok(second.filter((label: string) => first.includes(label)).length <= 1, `${first} / ${second}`)
+  assert.ok(second.some((label: string) => /makan|kopi/i.test(label)), second.join())
+  await say('bensin 50k')
+  assert.match(options()[0], /transportasi/)
+  // Besoknya mulai lagi dari yang paling relevan.
+  mock.timers.setTime(Date.parse('2026-12-26T06:00:00Z'))
+  await say('kopi 18k')
+  assert.deepEqual(options(), first)
+})
+
+test('uang yang bukan pengeluaran tidak tercatat', async () => {
+  for (const [message, answer] of [
+    ['budi udah balikin 100rb', /uang yang kembali/], ['Mas Andi baru bayar utang 50rb', /uang yang kembali/],
+    ['tarik tunai 500rb', /bukan pengeluaran/], ['tadi narik duit 300rb di atm', /bukan pengeluaran/], ['pindah 1jt ke rekening sendiri', /bukan pengeluaran/],
+    ['aku mau nabung 2 juta buat liburan', /Target tabungan/], ['nabung 200rb', /Target tabungan/],
+  ] as const) assert.match((await say(message)).reply, answer, message)
+  assert.equal(active().length, 0)
+})
+
+test('yang mirip tetapi pengeluaran tidak ikut tertahan', async () => {
+  const { plainNotSpending } = await import('./local-plan.ts')
+  for (const message of ['teh tarik 10k', 'biaya tarik tunai 7500', 'aku balikin 100rb ke budi', 'bayar utang budi 100rb', 'pinjemin budi 100rb', 'ambil uang arisan 50rb', 'kopi 18k, tarik tunai 100rb', 'celengan 20k', 'budget tabungan 500rb', 'kemarin bayar utang 50rb'])
+    assert.equal(plainNotSpending(message), null, message)
+  assert.equal((plainRecords('teh tarik 10k', account)?.[0] as any)?.amount, 10000)
+
+})
+
+test('"kayak biasa" memakai harga yang biasa; yang tidak jelas ditanyakan', async () => {
+  history()
+  tx('Kopi', 45000, '2026-12-20', '1', '2')
+  const before = active().length
+  assert.match((await say('kopi kayak biasa')).reply, /Tercatat[^]*Kopi[^]*Rp18\.000[^]*Kopi & Kafe/)
+  assert.equal(active().length, before + 1)
+  await say('kopi seperti biasa kemarin pakai qris')
+  assert.deepEqual([active().at(-1)!.amount, active().at(-1)!.occurred_on, active().at(-1)!.payment_method], [18000, '2026-12-24', 'QRIS'])
+  const count = active().length
+  assert.match((await say('sushi kayak biasa')).reply, /Belum ada catatan/)
+  for (const [i, amount] of [20000, 35000, 50000].entries()) tx('Bakso', amount, `2026-12-0${i + 1}`, '1', '4')
+  assert.match((await say('bakso kayak biasa')).reply, /antara \*Rp20\.000\* dan \*Rp50\.000\*/)
+  assert.equal(active().length, count + 3)
+})
+
+test('weekend: rata-rata per hari, tagihan rutin tidak ikut, belanja besar disebut', async () => {
+  // 1–25 Des 2026: 7 hari weekend (5,6,12,13,19,20 + tidak ada 26) = 6, hari biasa 19.
+  for (const d of [5, 6, 12, 13, 19, 20]) tx('Nonton', 60000, `2026-12-${two(d)}`, '1')
+  for (const d of [1, 2, 3, 4, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25]) tx('Makan', 20000, `2026-12-${two(d)}`, '1')
+  assert.match((await say('bandingin weekend sama hari biasa')).reply, /\*Weekend\* · Rp60\.000 per hari[^]*\*Hari biasa\* · Rp20\.000 per hari[^]*Weekend \*3x\* lebih boros/)
+  // Kos yang belum didaftarkan sebagai tagihan tidak boleh membuat hari biasa terlihat boros.
+  tx('Kos', 1_500_000, '2026-12-01', '8')
+  assert.match((await say('weekend vs hari biasa')).reply, /Weekend \*3x\* lebih boros\n\nKos, tagihan, dan langganan tidak dihitung/)
+  tx('Servis', 3_000_000, '2026-12-05', '3')
+  assert.match((await say('weekend vs hari biasa')).reply, /Tanpa Servis Rp3\.000\.000: weekend 3x lebih boros/)
+})
+
+test('perkiraan: terpakai + sisa hari + tagihan, dan bulan depan dari rata-rata', async () => {
+  tx('Awal', 1000, '2026-10-01', '1')
+  for (const m of ['10', '11']) { tx('Belanja', 400000, `2026-${m}-10`, '1'); tx('Makan', 60000, `2026-${m}-28`, '1') }
+  tx('Belanja', 300000, '2026-12-10', '1')
+  db.tables.recurring_bills.push({ id: 'r', account_id: 'a', name: 'Internet', amount: 350000, currency_code: 'IDR', category_id: '8', subcategory_id: null, due_day: 28, created_at: '2026-12-01T00:00:00Z' })
+  // 300.000 + 60.000 + 350.000
+  assert.match((await say('perkiraan akhir bulan')).reply, /Sekitar \*Rp710\.000\*[^]*Sudah terpakai · Rp300\.000\n6 hari lagi · sekitar Rp60\.000\nTagihan belum dibayar · Rp350\.000/)
+  // Okt 461.000, Nov 460.000
+  assert.match((await say('bulan depan kira-kira habis berapa')).reply, /bulan depan[^]*Sekitar \*Rp46[01]\.000\*[^]*rata-rata 2 bulan/)
+})
+
+test('belanja kecil, hari tanpa belanja, dan cara hemat dihitung dari catatan', async () => {
+  history()
+  assert.match((await say('belanja kecil yang menumpuk')).reply, /\*Rp234\.000\* · 11x[^]*\*Kopi\* 8x · Rp144\.000/)
+  // Belanja pada 2,4,6,7,8,10,12,14,16,21 = 10 dari 24 hari; hari ini belum dihitung.
+  assert.match((await say('hari tanpa belanja')).reply, /\*14 hari\* dari 24 hari\nTerpanjang 4 hari, 17 Des–20 Des/)
+  const { reply } = await say('cara hemat paling terasa')
+  assert.match(reply, /1\. \*Makan di Luar\* kembali seperti 1–25 Nov\n   hemat sekitar \*Rp185\.000\*\n\n2\. \*Kopi\* 8x jadi 4x\n   hemat sekitar \*Rp72\.000\*/)
+  assert.doesNotMatch(reply, /Kopi & Kafe/)
+})
+
+test('kalimat baku analisis baru dikenali tanpa AI', () => {
+  const kind = (message: string) => (plainAnalysis(message, account, categories)?.[0] as any)?.kind
+  for (const [message, want] of [
+    ['lagi bokek nih, gimana cara hemat', 'tips'], ['cara hemat paling terasa bulan lalu', 'tips'], ['weekend vs hari biasa bulan lalu', 'weekend'],
+    ['perkiraan akhir bulan', 'forecast'], ['belanja kecil yang menumpuk bulan lalu', 'small'], ['bocor halus', 'small'], ['hari tanpa belanja bulan lalu', 'nospend'],
+    ['hemat berapa kalau kopi dikurangi', 'save'], ['bulan depan mau beli hp', undefined], ['kira kira cukup gak beli sepatu', undefined],
+  ] as const) assert.equal(kind(message), want, message)
+})
+
+test('dibanding orang lain dijawab jujur, tanpa angka yang tidak menjawab', async () => {
+  history()
+  const { reply } = await say('aku boros ga sih dibanding orang lain?')
+  assert.match(reply, /tidak bisa membandingkan dengan orang lain[^]*1️⃣ Kenapa pengeluaran naik/)
+  assert.equal(plainRecords('tadi ke atm ambil duit 200 ribu, sama beli kopi 18k', account), null)
+})
+
+test('perkiraan bulan depan tetap punya saran lanjutan', async () => {
+  history()
+  assert.match((await say('bulan depan kira-kira habis berapa')).reply, /Mau lihat\?\*[^]*1️⃣/)
 })

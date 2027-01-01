@@ -12,7 +12,7 @@ import { fresh } from './plan-state.ts'
 import { namesSub } from './transactions-find.ts'
 
 /** Kata yang membuat kalimat bernominal BELUM TENTU pengeluaran biasa, jadi harus dipahami AI. */
-const NOT_PLAIN = /\b(?:gaji\w*|bonus|thr|pemasukan|masuk|terima|diterima|dapa?e?t|transferan|refund|cashback|ingat\w*|inget\w*|reminder|tiap|setiap|per bulan|rutin|otomatis|patungan|split|bagian\w*|bagi|berdua|bertiga|berempat|budget|anggaran|hapus|buang|delete|hilangkan|batal\w*|undo|semua|ganti|ubah|edit|koreksi|naik\w*|turun\w*|pindah\w*|jadi|harusnya|seharusnya|mestinya|salah|keliru|bukan|kalau|kalo|kl|boleh|bisa|berapa|brp|sisa|total|laporan|rekap|banding\w*|rata|cukup|aman|sanggup|mampu|worth|gimana|gmn|bagaimana|apakah|gak|ga|gk|nggak|ngga|enggak|tidak|sih|depan|mau|pengen|rencana|nanti|besok|lusa|utang|hutang|pinjam\w*|minjam\w*|bayarin|target|nabung|tabung\w*|tapi|eh|yang|yg|nomor|no|currency|kurensi|kali|x|biji|orang)\b|[?@*=+]/i
+const NOT_PLAIN = /\b(?:gaji\w*|bonus|thr|pemasukan|masuk|terima|diterima|dapa?e?t|transferan|refund|cashback|ingat\w*|inget\w*|reminder|tiap|setiap|per bulan|rutin|otomatis|patungan|split|bagian\w*|bagi|berdua|bertiga|berempat|budget|anggaran|hapus|buang|delete|hilangkan|batal\w*|undo|semua|ganti|ubah|edit|koreksi|naik\w*|turun\w*|pindah\w*|jadi|harusnya|seharusnya|mestinya|salah|keliru|bukan|kalau|kalo|kl|boleh|bisa|berapa|brp|sisa|total|laporan|rekap|banding\w*|rata|cukup|aman|sanggup|mampu|worth|gimana|gmn|bagaimana|apakah|gak|ga|gk|nggak|ngga|enggak|tidak|sih|depan|mau|pengen|rencana|nanti|besok|lusa|balikin|kembaliin|ngembaliin|dibalikin|dikembalikan|mengembalikan|(?:tarik|narik|ambil) (?:tunai|cash|uang|duit)|atm|kayak|kaya|kyk|utang|hutang|pinjam\w*|minjam\w*|bayarin|target|nabung|tabung\w*|tapi|eh|yang|yg|nomor|no|currency|kurensi|kali|x|biji|orang)\b|[?@*=+]/i
 
 const MONTH_WORD = /\b(?:jan|feb|mar|apr|mei|jun|jul|agu|agt|sep|okt|nov|des)[a-z]*\b/i
 
@@ -52,6 +52,39 @@ export function plainAdvice(message: string, account: AccountContext): Action[] 
   return !rest && /\b(?:boleh|bisa|aman)\b/.test(text) && /\b(?:berapa|brp)\b/.test(text) ? [{ do: 'advise', amount: null, month }] : null
 }
 
+/** Uang yang berpindah tetapi bukan pengeluaran. Hanya kalimat tunggal yang jelas; selebihnya dibaca AI. */
+export function plainNotSpending(message: string): Action[] | null {
+  const text = normalizeRuleText(message)
+  if (/\b(?:dibanding\w*|banding\w*|daripada|dari pada) (?:(?:sama|dengan|ama) )?(?:orang(?: orang)?(?: lain)?|yang lain|user lain|pengguna lain|rata rata orang)(?: (?:gak|ga|nggak|sih|ya))*$/.test(text)) return [{ do: 'unsupported', what: 'others' }]
+  if (/[,\n?]/.test(message.trim()) && !/\d,\d/.test(message)) return null
+  if (/\b(?:dan|terus|trus|lalu|sama|biaya|admin|fee|bunga|catat|hapus|ubah|budget)\b/.test(text)) return null
+  const what = /^(?:(?:tadi|barusan|abis|habis|baru) )?(?:(?:tarik|narik) (?:tunai|cash|uang|duit)\b|ambil (?:tunai|cash|uang|duit)\b.*\batm\b|(?:transfer|tf|pindah\w*|setor)\b.*\brekening sendiri\b)/.test(text) ? 'cash'
+    : /^(?:(?:aku|saya|gue|gw|mau|pengen|pingin|ingin|target|lagi|mulai) )*(?:nabung|menabung|tabungan)\b/.test(text) ? 'saving'
+      : /^(?!(?:aku|saya|gue|gw|mau|udah|sudah|tadi|baru|barusan|kemarin|harus|lupa)\b)[\p{L}.']+(?: [\p{L}.']+)? (?:(?:udah|sudah|udh|sdh|baru|barusan|tadi|kemarin) )*(?:balikin|ngembaliin|kembaliin|mengembalikan|bayar (?:utang|hutang))\b(?!.*\bke\b)/u.test(text) ? 'returned' : null
+  return what && [{ do: 'unsupported', what }]
+}
+
+/** "kopi kayak biasa", "makan siang seperti biasa pakai qris". */
+export function plainUsual(message: string, account: AccountContext): Action[] | null {
+  if (/[,\n?]/.test(message.trim()) || hasAmountLikeToken(message)) return null
+  const zone = account.account.timezone
+  const date = parseNaturalDate(message, zone)
+  const payment = knownPaymentFromText(message)
+  let text = normalizeRuleText(date.matchedText ? message.toLowerCase().replace(date.matchedText, ' ') : message)
+  if (payment) text = normalizeRuleText(text.replace(detectPaymentMethod(text).matchedText || '', ' ')).replace(/ (?:pakai|pake|via|lewat|bayar)$/, '')
+  const name = text.match(/^(?:(?:beli|catat|tadi) )*([\p{L}][\p{L}\p{N}' -]{1,40}?) (?:(?:kayak|kaya|kyk|seperti|spt) biasa(?:nya)?|harga biasa)(?: (?:ya|dong|aja|lagi))*$/u)?.[1]
+  return name && name.split(' ').length <= 4 ? [{ do: 'usual', text: name, ...(payment ? { payment } : {}), ...(date.matchedText ? { date: date.occurredOn } : {}) }] : null
+}
+
+/** Dicoba lebih dulu: kalimatnya memuat kata seperti "hari" atau "banding" yang biasanya diserahkan ke AI. */
+const SPECIAL: Array<[Ask['kind'], RegExp]> = [
+  ['weekend', /\b(?:banding\w* )?(?:weekend|akhir pekan) (?:vs|dan|sama|dengan|dibanding|atau) (?:hari (?:biasa|kerja)|weekday)\b|\b(?:banding\w* )?(?:hari (?:biasa|kerja)|weekday) (?:vs|dan|sama|dengan|dibanding|atau) (?:weekend|akhir pekan)\b/],
+  ['forecast', /\b(?:perkiraan|prediksi|estimasi)\b(?: (?:habis|pengeluaran|total|sampai|sampe))*(?: akhir bulan| (?=bulan (?:ini|depan)))|\bbulan depan\b (?:kira[- ]?kira|bakal|akan)(?: (?:habis|keluar|berapa|bakal))+|^(?:kira[- ]?kira )(?:bulan depan )?(?:habis|sampai akhir bulan)(?: (?:berapa|habis))*(?: bulan depan)?/],
+  ['small', /\b(?:jajan|belanja|pengeluaran) (?:kecil|receh)\b(?: yang (?:diam diam besar|menumpuk|numpuk))?|\bbocor halus\b/],
+  ['nospend', /\b(?:berapa )?hari (?:tanpa|gak|ga|tidak) (?:belanja|jajan|pengeluaran)\b|\bno spend\b/],
+  ['tips', /^(?:(?:kasih|minta|beri) )?(?:(?:lagi|aku|saya) )*(?:bokek\w*(?: nih)? )?(?:(?:gimana|bagaimana|apa|3|tiga) )*(?:cara|tips|ide|saran)(?: (?:biar|supaya|untuk|buat|paling))*(?: (?:hemat|berhemat|ngirit|irit))+(?: paling terasa)?|^(?:biar|supaya|gimana biar) (?:bisa )?(?:lebih )?hemat/],
+]
+
 const ANALYSIS: Array<[Ask['kind'], RegExp]> = [
   ['why', /^(?:kenapa|knp|mengapa|kok)\b(?=.*\b(?:naik|turun|boros|banyak|besar|tinggi|membengkak|bengkak)\b)/],
   ['often', /^(?:seberapa|se) ?sering\b/],
@@ -66,11 +99,13 @@ const ANALYSIS_WORDS = /\b(?:kenapa|knp|mengapa|kok|naik|turun|boros|banyak|besa
 export function plainAnalysis(message: string, account: AccountContext, categories: CategoryRecord[]): Action[] | null {
   const zone = account.account.timezone
   const text = normalizeRuleText(message).replace(/[.,%]/g, ' ').replace(/\s+/g, ' ').trim()
-  const kind = ANALYSIS.find(([, pattern]) => pattern.test(text))?.[0]
-  if (!kind || hasAmountLikeToken(message.replace(/\b(?:20\d\d|\d+ ?%|\d+(?:[.,]\d)?x lipat)/g, ' ')) || NOT_ANALYSIS.test(text)) return null
+  const special = SPECIAL.find(([, pattern]) => pattern.test(text))
+  const kind = special?.[0] || ANALYSIS.find(([, pattern]) => pattern.test(text))?.[0]
+  const body = special ? text.replace(special[1], ' ').trim() : text
+  if (!kind || hasAmountLikeToken(message.replace(/\b(?:20\d\d|\d+ ?%|\d+(?:[.,]\d)?x lipat)/g, ' ')) || NOT_ANALYSIS.test(body)) return null
   const named = resolveNamedMonthRange(message, zone)
   const range = /\bbulan (?:lalu|kemarin)\b/.test(text) ? dateRange('last_month', zone) : named || dateRange('month', zone)
-  let rest = text.replace(ANALYSIS_WORDS, ' ')
+  let rest = body.replace(/\bdepan\b/, ' ').replace(ANALYSIS_WORDS, ' ')
   if (named) rest = rest.replace(MONTH_WORD, ' ')
   rest = rest.replace(/\b\d+x?\b|</g, ' ').replace(/\s+/g, ' ').trim()
   const base = { do: 'analyze' as const, kind, from: range.start, to: range.end }

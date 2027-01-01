@@ -2,11 +2,11 @@ import type { AdminClient } from './supabase.ts'
 import type { AccountContext, CategoryRecord, CurrencyCode } from './types.ts'
 import type { Action, Option, PlanItem, PlanState, QuickReply, Reply, Row } from './plan-types.ts'
 import { loadAvailableCategories } from './categories.ts'
-import { type About, nextOptions } from './analysis.ts'
+import { type About, ICONS, nextOptions, optionKey, usualPurchase } from './analysis.ts'
 import { handleStaticCommands } from './commands.ts'
 import { AI } from './config.ts'
 import { todayYmd } from './date.ts'
-import { localPlan, plainAdvice, plainAmend, plainAnalysis, plainBills, plainCurrency, plainRecords, plainReport } from './local-plan.ts'
+import { localPlan, plainAdvice, plainAmend, plainAnalysis, plainBills, plainCurrency, plainNotSpending, plainRecords, plainReport, plainUsual } from './local-plan.ts'
 import { normalizeRuleText } from './normalize.ts'
 import { amendItem, changeItem, executePlan, lastRows, parseActions, readyToEdit, replaces, resolveActions, resolvePaid, type Resolved } from './plan-actions.ts'
 import { askCategory, cardButtons, formatCard, formatSaved, rowLine } from './plan-format.ts'
@@ -259,8 +259,16 @@ async function present(supabase: AdminClient, req: Request, resolved: Resolved, 
 }
 
 async function understand(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[], recent: Row[]) {
+  const understood = await read(supabase, req, state, categories, recent)
+  // "Kayak biasa" menjadi catatan biasa setelah harganya ketemu di riwayat.
+  const actions: Action[] = []
+  for (const action of understood.actions) actions.push(action.do === 'usual' ? await usualPurchase(supabase, req.account, action, categories) : action)
+  return { ...understood, actions }
+}
+
+async function read(supabase: AdminClient, req: Request, state: PlanState, categories: CategoryRecord[], recent: Row[]) {
   const { account, message } = req
-  const local = plainAmend(message, account, state, categories, recent.length) || plainAnalysis(message, account, categories) || plainAdvice(message, account) || plainBills(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
+  const local = plainAmend(message, account, state, categories, recent.length) || plainNotSpending(message) || plainUsual(message, account) || plainAnalysis(message, account, categories) || plainAdvice(message, account) || plainBills(message, account) || plainRecords(message, account) || plainReport(message, account) || plainCurrency(message)
   if (local) return { actions: local, provider: null, model: null }
   if (AI.enabled()) {
     try {
@@ -320,15 +328,20 @@ async function withOptions(supabase: AdminClient, req: Request, answer: Answer):
   let options: Option[] = []
   try {
     const { state } = await loadState(supabase, req.account)
-    if (about && !state.quiet) options = await nextOptions(supabase, req.account, about, await loadAvailableCategories(supabase, req.account.account.id))
+    if (about && !state.quiet) options = await nextOptions(supabase, req.account, about, await loadAvailableCategories(supabase, req.account.account.id), fresh(state.seen?.at, PLAN_TTL) ? state.seen!.keys : [])
     // Angka selalu merujuk ke pilihan di balasan terakhir, jadi yang lama dibuang.
-    if (options.length || state.next) await changeState(supabase, req.account, (now) => ({ ...now, next: options.length ? { at: Date.now(), options } : undefined }))
+    if (options.length || state.next) await changeState(supabase, req.account, (now) => {
+      const old = fresh(now.seen?.at, PLAN_TTL) ? now.seen!.keys : []
+      const shown = about?.shown ? [optionKey({ kind: about.shown, category: about.category || undefined, sub: about.sub || undefined, text: about.text })] : []
+      const keys = [...new Set([...shown, ...options.map(({ ask, key }) => key || optionKey(ask)), ...old])].slice(0, 20)
+      return { ...now, next: options.length ? { at: Date.now(), options } : undefined, ...(options.length ? { seen: { at: Date.now(), keys } } : {}) }
+    })
   } catch (error) {
     console.error('Pilihan analisis gagal disiapkan:', error)
     return only(reply, quickReplies)
   }
   if (!options.length) return only(reply, quickReplies)
-  const buttons = [...options.map(({ label }) => ({ label, value: label })), ...quickReplies.filter((item) => item.value === 'undo')]
+  const buttons = [...options.map(({ label, ask }) => ({ label: `${ICONS[ask.kind]} ${label}`, value: label })), ...quickReplies.filter((item) => item.value === 'undo')]
   return only(req.web ? reply : `${reply}\n\n*Mau lihat?* Balas angkanya.\n${options.map(({ label }, i) => `${i + 1}️⃣ ${label}`).join('\n')}`, buttons)
 }
 

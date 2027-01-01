@@ -1,6 +1,6 @@
 import type { AdminClient } from './supabase.ts'
 import type { AccountContext, CategoryRecord, CurrencyCode } from './types.ts'
-import type { Ask, Option } from './plan-types.ts'
+import type { Action, Ask, Option } from './plan-types.ts'
 import { advise, check, type Limit, loadLimits, monthOf, reservesOf, toSpend } from './advice.ts'
 import { type Bill, billKey, isBillRow, loadBills, words } from './bills.ts'
 import { shiftYmd, todayYmd } from './date.ts'
@@ -113,6 +113,21 @@ function topWeekday(rows: TransactionRow[], range: Range) {
   return { name: ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'][ranked[0].day], average: ranked[0].average }
 }
 
+/** Kategori yang wajar disarankan untuk dikurangi. Obat dan uang sekolah tidak termasuk. */
+const CAN_CUT = new Set(['food_drink', 'shopping', 'entertainment', 'personal_care'])
+const NEEDS = /bahan|buah|daging|kebutuhan/i
+
+/** Analisis yang membaca pola sebulan. */
+const WHOLE_MONTH = new Set<Ask['kind']>(['weekend', 'small', 'nospend', 'tips'])
+/** Batas "belanja kecil". */
+const SMALL: Record<CurrencyCode, number> = { IDR: 30_000, JPY: 500 }
+/** Kos, listrik, cicilan, dan langganan bukan kebiasaan belanja, walau belum didaftarkan sebagai tagihan rutin. */
+const ROUTINE = new Set(['housing', 'utilities', 'subscriptions', 'expense_finance'])
+const isRoutine = (row: TransactionRow, bills: Bill[], categories: CategoryRecord[]) => isBill(row, bills) || ROUTINE.has(slugOf(categories, row.category_id))
+const datesIn = (range: Range) => range.to < range.from ? [] : Array.from({ length: daysIn(range) }, (_, i) => shiftYmd(range.from, i))
+const isWeekend = (ymd: string) => [0, 6].includes(new Date(`${ymd}T00:00:00Z`).getUTCDay())
+const slugOf = (categories: CategoryRecord[], id: string | null) => categories.find((c) => c.id === id)?.slug || ''
+const every = (rows: TransactionRow[], currency: CurrencyCode) => rows.filter((row) => row.currency_code === currency)
 const bar = (share: number) => { const full = Math.min(10, Math.max(1, Math.round(share * 10))); return '▓'.repeat(full) + '░'.repeat(10 - full) }
 const percent = (share: number) => share > 0 && share < 0.01 ? '<1%' : `${Math.round(share * 100)}%`
 const day = (ymd: string, today: string) => ymd === today ? 'hari ini' : ymd === shiftYmd(today, -1) ? 'kemarin'
@@ -142,6 +157,12 @@ export async function analyze(
   const range: Range = { from: ask.from, to: ask.to }
   const data = await load(supabase, account, categories, range.from, range.to)
   const { today, bills, first } = data
+  // Awal bulan belum ada pola yang bisa dibaca, jadi dipakai bulan lalu.
+  const last = monthOf(today, -1)
+  if (WHOLE_MONTH.has(ask.kind) && range.from === monthOf(today).start && within(data.rows, range).length < ENOUGH_ROWS && within(data.rows, { from: last.start, to: last.end }).length >= ENOUGH_ROWS) {
+    Object.assign(range, { from: last.start, to: last.end })
+    ask = { ...ask, ...range }
+  }
   const scoped = data.rows.filter((row) => inScope(row, scope))
   const mine = ask.text ? byText(scoped, ask.text) : scoped
   const currency = pickCurrency(within(mine, range), ask.currency, account.activeCurrency)
@@ -174,6 +195,35 @@ export async function analyze(
         `Sisa *${money(result.left)}* untuk ${result.days} hari${need && `\n${need}`}\n\n👉 Supaya cukup: *${result.left / result.days >= 1000 && currency === 'IDR' ? money(Math.floor(result.left / result.days / 1000) * 1000) : money(Math.floor(result.left / result.days))}* per hari${held}`,
       ask,
     }
+  }
+
+  if (ask.kind === 'forecast') {
+    const month = monthOf(today)
+    if (range.to < month.start) return analyze(supabase, account, { ...ask, kind: 'category' }, categories)
+    const held = reservesOf(bills, every(data.rows, currency), currency, today).filter((item) => (!scope.category || item.category === scope.category.id) && (!scope.sub || item.sub === scope.sub.id))
+    const months = [-1, -2, -3].map((delta) => monthOf(today, delta)).filter((m) => first !== null && first <= shiftYmd(m.start, 2))
+      .map((m) => ({ label: rangeLabel(m.start, m.end, today), total: sum(within(all, { from: m.start, to: m.end })) }))
+    if (range.from > month.end) {
+      if (!months.length) return done('🔮 *Belum bisa diperkirakan*\n\nButuh catatan satu bulan penuh dulu.')
+      const totals = months.map((m) => m.total)
+      const routine = bills.filter((bill) => bill.currency === currency && !scope.category).reduce((all, bill) => all + bill.amount, 0)
+      return done(`🔮 *Perkiraan ${name ? `${name} ` : ''}bulan depan*\n\nSekitar *${around(totals.reduce((a, b) => a + b, 0) / totals.length)}*\n${routine ? `Termasuk tagihan rutin ${money(routine)}\n` : ''}\n${months.map((m) => `${m.label} · ${money(m.total)}`).join('\n')}\n\nDihitung dari ${months.length > 1 ? `rata-rata ${months.length} bulan terakhir` : 'bulan lalu saja, jadi masih kasar'}.`)
+    }
+    const daily = all.filter((row) => !isBill(row, bills))
+    const days = daysIn({ from: today, to: month.end }) - 1
+    const tails = [-1, -2, -3].map((delta) => monthOf(today, delta).end).map((end) => ({ from: shiftYmd(end, 1 - days), to: end })).filter((tail) => first !== null && first <= tail.from)
+    const begin = first && first > month.start ? first : month.start
+    const sofar = daysIn({ from: begin, to: today })
+    if (!tails.length && sofar < 7) return done('🔮 *Belum bisa diperkirakan*\n\nButuh catatan minimal 7 hari dulu.')
+    const spent = sum(within(all, { from: month.start, to: month.end }))
+    const expected = !days ? 0 : tails.length ? tails.reduce((total, tail) => total + sum(within(daily, tail)), 0) / tails.length : (sum(within(daily, { from: begin, to: today }).filter((row) => scope.category || !isRoutine(row, bills, categories))) / sofar) * days
+    const waiting = held.reduce((total, item) => total + item.amount, 0)
+    const total = spent + expected + waiting
+    const limit = limitFor(await loadLimits(supabase, account, currency, today, [{ category: scope.category?.id || null, sub: scope.sub?.id || null }], false, categories), scope)
+    // Gabungan budget kategori tidak mencakup semua pengeluaran, jadi tidak dibandingkan dengan total.
+    const fair = limit && (scope.sub ? limit.scopes[0].sub === scope.sub.id : scope.category ? !limit.scopes[0].sub : !limit.scopes[0].category) ? limit : null
+    return done(`🔮 *Perkiraan ${name ? `${name} ` : ''}akhir bulan*\n\nSekitar *${around(total)}*\n\nSudah terpakai · ${money(spent)}\n${days} hari lagi · sekitar ${around(expected)}${waiting ? `\nTagihan belum dibayar · ${money(waiting)}` : ''}` +
+      `${fair ? total > fair.amount ? `\n\n⚠️ Bisa lewat sekitar *${around(total - fair.amount)}* dari budget ${money(fair.amount)}` : `\n\n🟢 Masih di bawah budget ${money(fair.amount)}` : ''}\n\n${tails.length ? 'Dilihat dari sisa hari yang sama di bulan sebelumnya.' : 'Dilihat dari rata-rata harian bulan ini.'}`)
   }
 
   if (!rows.length) return { ...done(`📊 *Belum ada catatan*\n\n${title}`), empty: true }
@@ -249,6 +299,78 @@ export async function analyze(
     return done(`${head}\n\n${spanText(compare.now, today)} · *${money(sum(nowRows))}*\n${span} · ${money(sum(beforeRows))}\n\n${lines.join('\n')}`)
   }
 
+  const routine = (row: TransactionRow) => scope.category ? isBill(row, bills) : isRoutine(row, bills, categories)
+  const daily = rows.filter((row) => !routine(row))
+  const began: Range = { from: first && first > elapsed.from ? first : elapsed.from, to: elapsed.to }
+
+  if (ask.kind === 'weekend') {
+    const side = (list: TransactionRow[], weekend: boolean) => {
+      const days = datesIn(began).filter((ymd) => isWeekend(ymd) === weekend).length
+      return days ? sum(list.filter((row) => isWeekend(row.occurred_on) === weekend)) / days : 0
+    }
+    if (daysIn(began) < 7 || !daily.length) return done(`🌙 *Weekend vs hari biasa*\n\nButuh catatan minimal 7 hari dulu.`)
+    const [off, work] = [side(daily, true), side(daily, false)]
+    const top = Math.max(off, work)
+    const verdict = (a: number, b: number) => Math.min(a, b) === 0 || Math.max(a, b) / Math.min(a, b) < 1.15 ? null : { weekend: a > b, ratio: Math.max(a, b) / Math.min(a, b) }
+    const result = verdict(off, work)
+    const line = result ? `🔺 ${result.weekend ? 'Weekend' : 'Hari biasa'} *${times(result.ratio)}* lebih boros` : Math.min(off, work) === 0 ? `🔺 Semua belanja terjadi di ${off ? 'weekend' : 'hari biasa'}` : '▪️ Hampir sama'
+    // Satu belanja besar bisa membalik kesimpulan, jadi disebutkan bila pengaruhnya besar.
+    const big = [...daily].sort((a, b) => Number(b.amount) - Number(a.amount))[0]
+    const without = verdict(side(daily.filter((row) => row !== big), true), side(daily.filter((row) => row !== big), false))
+    const swayed = Number(big.amount) >= sum(daily) * 0.15
+    return done(`🌙 *Weekend vs hari biasa ${period}*${name ? `\n${upper(name)}` : ''}\n\n*Weekend* · ${around(off)} per hari\n${bar(off / top)}\n\n*Hari biasa* · ${around(work)} per hari\n${bar(work / top)}\n\n${line}` +
+      `${swayed ? `\n👀 Tanpa ${labelOf(big)} ${money(big.amount)}: ${without ? `${without.weekend ? 'weekend' : 'hari biasa'} ${times(without.ratio)} lebih boros` : 'hampir sama'}` : ''}${rows.length > daily.length ? '\n\nKos, tagihan, dan langganan tidak dihitung.' : ''}`)
+  }
+
+  if (ask.kind === 'small') {
+    const edge = SMALL[currency]
+    const list = daily.filter((row) => Number(row.amount) <= edge)
+    if (!list.length) return done(`💧 *Belanja kecil ${period}*\n\nTidak ada yang ${money(edge)} ke bawah.`)
+    const groups = groupBy(list, itemOf, labelOf)
+    const shown = groups.slice(0, 5)
+    const rest = groups.slice(5)
+    return done(`💧 *Belanja kecil yang menumpuk*\n\n${upper(period)}, yang ${money(edge)} ke bawah:\n*${money(sum(list))}* · ${list.length}x · ${percent(sum(list) / sum(daily))} dari belanja harian\n\n` +
+      `${shown.map((group) => `• *${group.name}* ${group.rows.length}x · ${money(group.total)}`).join('\n')}${rest.length ? `\n• ${rest.length} lainnya · ${money(rest.reduce((all, group) => all + group.total, 0))}` : ''}`)
+  }
+
+  if (ask.kind === 'nospend') {
+    // Hari ini belum selesai, jadi belum bisa disebut hari tanpa belanja.
+    const quiet = (span: Range) => {
+      const busy = new Set(all.filter((row) => !routine(row)).map((row) => row.occurred_on))
+      return datesIn(span).map((ymd) => ({ ymd, free: !busy.has(ymd) }))
+    }
+    const list = quiet({ from: began.from, to: began.to === today ? shiftYmd(today, -1) : began.to })
+    const free = list.filter((item) => item.free).length
+    let best: string[] = []
+    let streak: string[] = []
+    for (const item of list) { streak = item.free ? [...streak, item.ymd] : []; if (streak.length > best.length) best = streak }
+    const past = compare ? quiet({ from: compare.before.from, to: compare.now.to === today ? shiftYmd(compare.before.to, -1) : compare.before.to }).filter((item) => item.free).length : null
+    return done(`🏆 *Hari tanpa belanja ${period}*\n\n*${free} hari* dari ${list.length} hari${best.length > 1 ? `\nTerpanjang ${best.length} hari, ${day(best[0], '')}–${day(best.at(-1)!, '')}` : ''}${past === null ? '' : `\n${span}: ${past} hari`}\n\nDihitung dari hari tanpa catatan, di luar kos, tagihan, dan langganan.`)
+  }
+
+  if (ask.kind === 'tips') {
+    const canCut = (row: TransactionRow) => CAN_CUT.has(slugOf(categories, row.category_id)) && !NEEDS.test(categories.find((c) => c.id === row.subcategory_id)?.name || '')
+    const tips: Array<{ save: number; text: string; group: string }> = []
+    for (const group of groupBy(daily.filter(canCut), itemOf, labelOf).filter((g) => g.key && g.rows.length >= 4)) {
+      const goal = Math.ceil(group.rows.length / 2)
+      tips.push({ save: (group.total / group.rows.length) * (group.rows.length - goal), text: `*${group.name}* ${group.rows.length}x jadi ${goal}x`, group: String(group.rows[0].subcategory_id || group.rows[0].category_id) })
+    }
+    if (compare) {
+      for (const group of groupBy([...nowRows, ...beforeRows].filter((row) => canCut(row) && !isBill(row, bills)), (row) => String(row.subcategory_id || row.category_id), (row) => categories.find((c) => c.id === (row.subcategory_id || row.category_id))?.name || 'Lainnya')) {
+        const was = sum(group.rows.filter((row) => beforeRows.includes(row)))
+        const more = sum(group.rows.filter((row) => nowRows.includes(row))) - was
+        if (was > 0 && more >= was * 0.1) tips.push({ save: more, text: `*${group.name}* kembali seperti ${span}`, group: group.key })
+      }
+    }
+    for (const bill of bills.filter((item) => item.currency === currency && slugOf(categories, item.category) === 'subscriptions' && (!scope.category || item.category === scope.category.id))) {
+      tips.push({ save: bill.amount, text: `*${bill.name}* berhenti, kalau sudah jarang dipakai`, group: bill.id })
+    }
+    // Kopi dan kategori kopi adalah uang yang sama, jadi cukup satu saran untuk tiap kelompok.
+    const best = tips.sort((a, b) => b.save - a.save).filter((tip, i) => tips.findIndex((other) => other.group === tip.group) === i).slice(0, 3)
+    if (!best.length) return done(`✂️ *Cara hemat ${period}*\n\nBelum ada yang menonjol untuk dikurangi.`)
+    return done(`✂️ *${best.length > 1 ? `${best.length} cara hemat` : 'Cara hemat'} paling terasa*\nDari catatan ${period}\n\n${best.map((tip, i) => `${i + 1}. ${tip.text}\n   hemat sekitar *${around(tip.save)}*`).join('\n\n')}${best.length > 1 ? '\n\n👉 Pilih satu dulu yang paling mudah.' : ''}`)
+  }
+
   const average = total / rows.length
   if (ask.kind === 'often') {
     const gap = daysIn(elapsed) / rows.length
@@ -269,22 +391,22 @@ export async function analyze(
 // ---------------------------------------------------------------- pilihan lanjutan
 
 /** Yang sedang dibahas: catatan yang baru tersimpan, laporan, atau analisis sebelumnya. */
-export type About = { category: string | null; sub?: string | null; item?: string | null; currency?: CurrencyCode; from?: string; to?: string; shown?: Ask['kind']; text?: string }
+export type About = { category: string | null; sub?: string | null; item?: string | null; currency?: CurrencyCode; from?: string; to?: string; shown?: Ask['kind']; text?: string; prefer?: Ask['kind'] }
 
-/** Kategori yang wajar disarankan untuk dikurangi. Obat dan uang sekolah tidak termasuk. */
-const CAN_CUT = new Set(['food_drink', 'shopping', 'entertainment', 'personal_care'])
-const NEEDS = /bahan|buah|daging|kebutuhan/i
+export const ICONS: Record<Ask['kind'], string> = { category: '📊', expensive: '💸', why: '🔍', often: '🔁', save: '✂️', enough: '🎯', weekend: '🌙', forecast: '🔮', small: '💧', nospend: '🏆', tips: '💡' }
+/** Penanda analisis yang sama, dipakai supaya saran bergilir. */
+export const optionKey = (ask: Pick<Ask, 'kind' | 'category' | 'sub' | 'text'>) => [ask.kind, ...(ask.text ? [billKey(ask.text)] : [ask.category || '', ask.sub || ''])].join(':')
 
 /** Paling banyak tiga, hanya yang datanya cukup untuk dijawab. */
-export async function nextOptions(supabase: AdminClient, account: AccountContext, about: About, categories: CategoryRecord[]): Promise<Option[]> {
+export async function nextOptions(supabase: AdminClient, account: AccountContext, about: About, categories: CategoryRecord[], seen: string[] = []): Promise<Option[]> {
   const today = todayYmd(account.account.timezone)
   const scope = findCategory(categories, about.category, about.sub || undefined)
   if (about.category && !scope.category) return []
-  const asked: Range = about.from && about.to ? { from: about.from, to: about.to } : { from: monthOf(today).start, to: monthOf(today).end }
+  const asked: Range = about.from && about.to && about.from <= today ? { from: about.from, to: about.to } : { from: monthOf(today).start, to: monthOf(today).end }
   const data = await load(supabase, account, categories, asked.from, asked.to)
   const currency = pickCurrency(data.rows, about.currency, account.activeCurrency)
-  const every = data.rows.filter((row) => row.currency_code === currency)
-  const all = every.filter((row) => inScope(row, scope))
+  const whole = every(data.rows, currency)
+  const all = whole.filter((row) => inScope(row, scope))
   // Awal bulan catatannya masih sedikit, jadi yang ditawarkan bulan lalu.
   const last = { from: monthOf(today, -1).start, to: monthOf(today, -1).end }
   const isThisMonth = asked.from === monthOf(today).start
@@ -299,9 +421,9 @@ export async function nextOptions(supabase: AdminClient, account: AccountContext
   if (range.from === monthOf(today).start) {
     const limit = limitFor(await loadLimits(supabase, account, currency, today, [{ category: scope.category?.id || null, sub: scope.sub?.id || null }], false, categories), scope)
     if (limit) {
-      const result = check(limit, toSpend(every, data.bills), [], today, data.first, reservesOf(data.bills, every, currency, today))
+      const result = check(limit, toSpend(whole, data.bills), [], today, data.first, reservesOf(data.bills, whole, currency, today))
       const label = scope.category ? `Budget ${shortName(limit.label)}` : 'Budget'
-      if (result.left <= 0) out.push(option(`${label} lewat berapa?`, { kind: 'enough' }))
+      if (result.left <= 0) out.push({ ...option(`${label} lewat berapa?`, { kind: 'enough' }), key: `over:${scope.category?.name || ''}` })
       else if (result.left <= limit.amount * (result.verdict === 'safe' ? 0.1 : 0.4)) out.push(option(`${label} cukup sampai akhir bulan?`, { kind: 'enough' }))
     }
   }
@@ -333,9 +455,63 @@ export async function nextOptions(supabase: AdminClient, account: AccountContext
     }
   }
 
-  const fresh = out.filter((item) => item.ask.kind !== about.shown)
-  if (fresh.length < 3 && scope.category && within(every, range).length > rows.length + 1 && within(every, range).length >= 5) {
-    fresh.push({ label: `Analisis semua pengeluaran ${period}`, ask: { kind: 'category', ...range, currency } })
+  // Di luar topiknya: pola seluruh pengeluaran, supaya sarannya tidak itu-itu saja.
+  const wide = (label: string, kind: Ask['kind']) => out.push({ label, ask: { kind, ...range, currency } })
+  const spent = within(whole, range)
+  const daily = spent.filter((row) => !isRoutine(row, data.bills, categories))
+  const until = today < range.to ? today : range.to
+  const active: Range = { from: data.first && data.first > range.from ? data.first : range.from, to: until }
+  const days = daysIn(active)
+  const suffix = period === 'bulan ini' ? '' : ` ${period}`
+  if (daily.length >= 8 && days >= 14) {
+    const rate = (weekend: boolean) => sum(daily.filter((row) => isWeekend(row.occurred_on) === weekend)) / datesIn(active).filter((ymd) => isWeekend(ymd) === weekend).length
+    const [off, work] = [rate(true), rate(false)]
+    if (Math.max(off, work) >= Math.min(off, work) * 1.3) wide(`Weekend vs hari biasa${suffix}`, 'weekend')
   }
-  return fresh.slice(0, 3)
+  const little = daily.filter((row) => Number(row.amount) <= SMALL[currency])
+  if (little.length >= 8 && sum(little) >= sum(daily) * 0.15) wide(`Belanja kecil yang menumpuk${suffix}`, 'small')
+  if (range.from === monthOf(today).start && days >= 7 && daily.length >= 5 && today < shiftYmd(monthOf(today).end, -2)) wide('Perkiraan akhir bulan', 'forecast')
+  if (daily.length >= 8) wide(`Cara hemat paling terasa${suffix}`, 'tips')
+  const busy = new Set(daily.map((row) => row.occurred_on)).size
+  if (days >= 10 && busy >= 5 && days - busy >= 2) wide(`Hari tanpa belanja${suffix}`, 'nospend')
+  if (scope.category && spent.length > rows.length + 1 && spent.length >= 5) wide(`Analisis semua pengeluaran ${period}`, 'category')
+
+  // Yang belum pernah ditawarkan lebih dulu, lalu yang paling lama tidak muncul.
+  const age = (item: Option) => { const at = seen.indexOf(item.key || optionKey(item.ask)); return at < 0 ? Infinity : at }
+  const current = about.shown && optionKey({ kind: about.shown, category: about.category || undefined, sub: about.sub || undefined, text: about.text })
+  const pool = out.filter((item) => optionKey(item.ask) !== current)
+    .map((item, i) => ({ item, i, age: age(item), first: item.ask.kind === about.prefer ? 0 : 1 }))
+    .sort((a, b) => a.first - b.first || (a.age === b.age ? a.i - b.i : b.age - a.age))
+    .map(({ item }) => item)
+  const picked = pool.slice(0, 3)
+  // Paling sedikit satu pilihan tetap tentang yang sedang dibahas.
+  const related = (item: Option) => Boolean(item.ask.category || item.ask.text)
+  const topic = pool.find(related)
+  if (topic && !picked.some(related)) picked.splice(0, picked.length, topic, ...picked.slice(0, 2))
+  return picked
+}
+
+/** "Kopi kayak biasa": harga yang paling sering dibayar. Tidak ada harga yang jelas = ditanyakan, tidak ditebak. */
+export async function usualPurchase(supabase: AdminClient, account: AccountContext, wanted: Extract<Action, { do: 'usual' }>, categories: CategoryRecord[]): Promise<Action> {
+  const today = todayYmd(account.account.timezone)
+  const found = byText(await findTransactions(supabase, account, { from: shiftYmd(today, -120), to: today }, categories), wanted.text)
+  const rows = (found.some((row) => row.currency_code === account.activeCurrency) ? every(found, account.activeCurrency) : found)
+    .sort((a, b) => b.occurred_on.localeCompare(a.occurred_on) || String(b.created_at).localeCompare(String(a.created_at))).slice(0, 10)
+  const name = upper(wanted.text)
+  if (!rows.length) return { do: 'ask', question: `Belum ada catatan *${name}* sebelumnya. Berapa harganya? Tulis misalnya *${wanted.text} 18k*.` }
+  const prices = groupBy(rows, (row) => `${row.currency_code}${Number(row.amount)}`, labelOf).sort((a, b) => b.rows.length - a.rows.length)
+  const row = prices[0].rows[0]
+  if (rows.length < 2 || prices[0].rows.length < 2 || prices[0].rows.length * 2 < rows.length) {
+    const money = (value: number) => formatMoney(value, row.currency_code)
+    const amounts = every(rows, row.currency_code).map((item) => Number(item.amount))
+    const [low, high] = [Math.min(...amounts), Math.max(...amounts)]
+    return { do: 'ask', question: `Harga *${name}* belum tentu. Di catatan ${low === high ? `baru sekali, *${money(low)}*` : `antara *${money(low)}* dan *${money(high)}*`}. Tulis harganya, misalnya *${wanted.text} ${money(Number(row.amount)).replace(/[^\d.]/g, '')}*.` }
+  }
+  const named = (id: string | null) => categories.find((c) => c.id === id)?.name
+  return {
+    do: 'record', amount: Number(row.amount), currency: row.currency_code,
+    ...(row.item_description ? { item: row.item_description } : {}), ...(row.merchant ? { merchant: row.merchant } : {}),
+    ...(wanted.payment ? { payment: wanted.payment } : {}), ...(wanted.date ? { date: wanted.date } : {}),
+    ...(named(row.category_id) ? { category: named(row.category_id) } : {}), ...(named(row.subcategory_id) ? { sub: named(row.subcategory_id) } : {}),
+  }
 }
