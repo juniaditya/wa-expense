@@ -5,9 +5,11 @@ import { useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowDownRight, ArrowUpRight, CalendarDays, ChevronDown, ChevronLeft, Ellipsis, LayoutGrid, MessageCircleMore, SlidersHorizontal, X } from 'lucide-react'
 import { CategoryIcon, NO_CATEGORY, shortCategory } from '@/components/finance/category'
+import { IncomeCards } from '@/components/finance/income-cards'
 import { PeriodSheet } from '@/components/finance/period-sheet'
 import { Sheet } from '@/components/finance/sheet'
 import { formatMoney } from '@/lib/format'
+import type { Income } from '@/lib/income'
 import { compactMoney } from '@/lib/money'
 import { buckets, monthDays, monthLabel, monthList, monthStart, monthEnd, MONTHS, periodLabel, periodQuery, shortDate, type Bucket, type DateRange, type Period } from '@/lib/period'
 import { treemap } from '@/lib/treemap'
@@ -46,9 +48,11 @@ function fullDate(date: string) {
   return new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`))
 }
 
-export function AnalyticsClient({ rows, previousRows, period, previous, parent, currency, currencies, activeCurrency, today, timeZone }: {
+export function AnalyticsClient({ rows, previousRows, incomes, inviteIncome, period, previous, parent, currency, currencies, activeCurrency, today, timeZone }: {
   rows: Tx[]
   previousRows: PreviousTx[]
+  incomes: Income[]
+  inviteIncome: boolean
   period: Period
   previous: DateRange
   parent: Period | null
@@ -210,6 +214,7 @@ export function AnalyticsClient({ rows, previousRows, period, previous, parent, 
       </div>
 
       <div className="fx-grid" aria-busy={pending}>
+        {period.mode === 'month' ? <IncomeCards incomes={incomes} spent={sum(rows)} currency={currency} period={period} today={today} invite={inviteIncome} /> : null}
         <section className="fx-card" aria-label="Total pengeluaran">
           <strong className="fx-total">{formatMoney(total, currency)}</strong>
           <p className="fx-change">

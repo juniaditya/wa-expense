@@ -29,7 +29,15 @@ export type Fields = {
   date?: string
   category?: string
   sub?: string
+  /** Hanya untuk pendapatan: gaji sebelum potongan. */
+  gross?: number
 }
+
+export type Deduction = { name: string; amount: number }
+
+/** Uang yang masuk. amount selalu yang benar-benar diterima; gross dan deductions hanya rincian dari slip. */
+export type Income = { id: string; name: string; amount: number; currency: CurrencyCode; date: string; gross: number | null; deductions: Deduction[] }
+export type IncomeSet = Partial<Omit<Income, 'id'>>
 
 export type ReportMetric =
   | 'total' | 'count' | 'list' | 'largest' | 'top_categories' | 'top_merchants' | 'recent' | 'average' | 'compare'
@@ -83,7 +91,15 @@ export type Action =
   /** "Kopi kayak biasa": harganya dicari dari catatan, lalu menjadi record biasa. */
   | { do: 'usual'; text: string; payment?: string; date?: string }
   | ({ do: 'analyze' } & Ask)
-  | { do: 'unsupported'; what: 'income' | 'returned' | 'cash' | 'saving' | 'others' | 'reminder' | 'recurring' | 'export' | 'other' }
+  /** Tanpa amount berarti yang diketahui baru gaji kotornya, atau belum ada angkanya. */
+  | { do: 'income'; name?: string; amount?: number; gross?: number; deductions?: Deduction[]; currency?: CurrencyCode; date?: string; slip?: boolean }
+  | { do: 'income_edit'; last?: boolean; month?: string; name?: string; set: IncomeSet }
+  | { do: 'income_delete'; month?: string; name?: string }
+  /** Kosong berarti minta ditanya dulu potongannya. */
+  | { do: 'income_cut'; deductions: Deduction[]; id?: string }
+  | { do: 'income_view'; month: string }
+  | { do: 'payday' }
+  | { do: 'unsupported'; what: 'refund' | 'payday' | 'returned' | 'cash' | 'saving' | 'others' | 'reminder' | 'recurring' | 'export' | 'other' }
   | { do: 'ask'; question: string }
   | { do: 'chat'; kind: 'greeting' | 'thanks' | 'other' }
 
@@ -125,6 +141,24 @@ export type PlanItem = { key: string } & (
     /** Diketik langsung: tersimpan begitu kategorinya jelas, tanpa menunggu persetujuan. */
     direct?: boolean
   }
+  | {
+    kind: 'income'
+    logId: string
+    index: number
+    name: string
+    amount: number
+    currency: CurrencyCode
+    date: string
+    gross: number | null
+    deductions: Deduction[]
+    /** Dibaca dari foto slip. */
+    slip?: boolean
+    /** Bulan itu sudah ada yang sama persis. */
+    twin?: boolean
+    direct?: boolean
+  }
+  | { kind: 'income_edit'; row: Income; set: IncomeSet; direct?: boolean }
+  | { kind: 'income_delete'; row: Income }
   | { kind: 'edit'; rows: Row[]; set: Omit<Fields, 'category' | 'sub'> & { category?: Ref; sub?: Ref | null } }
   | { kind: 'delete'; rows: Row[] }
   | {
@@ -165,6 +199,10 @@ export type PlanState = {
   offer?: { at: number; items: Array<Extract<PlanItem, { kind: 'record' }>> }
   /** Transaksi dari penyimpanan terakhir, untuk "undo" dan "yang tadi". */
   batch?: string[]
+  /** Pendapatan dari penyimpanan yang sama. */
+  incomes?: Income[]
+  /** Yang sedang ditanyakan tentang gaji: jumlah bersihnya, atau potongannya. */
+  salary?: { at: number; need: 'net' | 'cut'; id?: string; name: string; currency: CurrencyCode; date?: string; gross?: number }
   batchAt?: number
   /** Hal terakhir yang terjadi adalah penyimpanan itu, jadi "undo" pasti maksudnya. */
   undo?: boolean

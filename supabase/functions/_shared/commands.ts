@@ -9,6 +9,7 @@ const MENU =
   `📌 *Yang bisa saya bantu*\n\n` +
   `Tulis seperti chat biasa, boleh beberapa hal sekaligus. Pengeluaran langsung tersimpan. Salah? Tulis *jadi 20k* atau *UNDO*.\n\n` +
   `➕ *Catat*\n• kopi 18k, bensin 50k qris\n• ramen 1500 yen kemarin\n• foto struk atau voice note\n\n` +
+  `💴 *Pendapatan*\n• gaji 200rb yen\n• gaji kotor 260rb yen bersih 200rb\n• foto slip gaji\n• pendapatan bulan ini\n• hapus gaji april\n\n` +
   `📊 *Tanya*\n• pengeluaran Juli sampai Desember\n• berapa kali beli kopi bulan ini\n• rata-rata makan per hari\n• bandingkan makan Oktober dan November\n• lalu lanjut: yang qris saja\n\n` +
   `🔍 *Analisis*\n• analisis makanan bulan ini\n• barang termahal bulan ini\n• kenapa bulan ini naik\n• cara hemat paling terasa\n• weekend vs hari biasa\n• perkiraan akhir bulan\n\n` +
   `✏️ *Ubah dan hapus*\n• bensin kemarin harusnya 48k\n• semua grab bulan ini jadi Transportasi\n• hapus makan kemarin\n• undo\n\n` +

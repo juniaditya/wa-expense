@@ -7,6 +7,7 @@ import { findInsight, ICONS, optionKey, shortName } from './analysis.ts'
 import { shiftYmd } from './date.ts'
 import { claim, mark, type Piece, readableError } from './delivery.ts'
 import { type Device, type Push, pushAll } from './devices.ts'
+import { PAYDAY_BUTTONS } from './income.ts'
 import { dateLabel, formatMoney } from './response-formatters.ts'
 
 const PER_DAY = 2
@@ -82,6 +83,7 @@ export async function alertApp(supabase: AdminClient, account: AccountContext, p
 
   const blocks: Block[] = []
   const add = (block: Block | null) => { if (block) blocks.push(block) }
+  if (events.salary && open(events.salary.key)) add({ title: '💴 Gaji sudah masuk?', body: 'Ketuk untuk mencatat.', items: [{ ...events.salary, open: { text: events.salary.text, quick: PAYDAY_BUTTONS } }] })
   if (prefs.push_bills) add(billBlock(events.bills.filter((piece) => open(piece.key)), prefs.push_amounts))
   if (prefs.push_weekly && events.weekly && open(events.weekly.key)) {
     const week = rows.filter((row) => row.occurred_on >= shiftYmd(today, -6) && row.occurred_on <= today)

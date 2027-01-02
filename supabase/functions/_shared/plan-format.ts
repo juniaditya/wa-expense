@@ -1,6 +1,7 @@
 import type { CurrencyCode } from './types.ts'
-import type { NotifyKind, PlanItem, QuickReply, Row } from './plan-types.ts'
+import type { Income, NotifyKind, PlanItem, QuickReply, Row } from './plan-types.ts'
 import { dayText } from './bills.ts'
+import { slipText } from './income.ts'
 import { shiftYmd } from './date.ts'
 import { dateLabel, formatMoney } from './response-formatters.ts'
 
@@ -50,6 +51,24 @@ export function describeItem(item: PlanItem, today: string, done = false): strin
     const category = item.sub?.name || item.category?.name || '❓ kategori belum jelas'
     return `${done ? '' : '➕ '}*${name}* · *${formatMoney(item.amount, item.currency)}*\n   ${[category, when(item.date, today), item.payment].filter(Boolean).join(' · ')}`
   }
+  if (item.kind === 'income') {
+    const twin = item.twin ? '\n   ⚠️ Bulan itu sudah ada yang sama persis' : ''
+    return `💴 ${item.name} · *${formatMoney(item.amount, item.currency)}*\n   ${when(item.date, today)} · masuk rekening${item.gross ? `\n${slipText(item).replace(/^/gm, '   ').split('\n').slice(0, -1).join('\n')}` : ''}${twin}`
+  }
+  if (item.kind === 'income_edit') {
+    const { row, set } = item
+    const next = { ...row, ...set }
+    if (set.deductions?.length) return `💴 ${row.name} · ${when(row.date, today)}\n\n${slipText(next)}\n\nPotongan tidak dihitung sebagai pengeluaran.`
+    const money = (value: Pick<Income, 'amount' | 'currency'>) => formatMoney(value.amount, value.currency)
+    return `💴 *${row.name}* · ${when(row.date, today)}\n   ${[
+      set.amount !== undefined || set.currency ? `${money(row)} → *${money(next)}*` : null,
+      set.gross !== undefined ? next.gross ? `Kotor → *${formatMoney(next.gross, next.currency)}*` : 'Tanpa rincian kotor' : null,
+      set.date ? `Tanggal → *${when(set.date, today)}*` : null,
+      set.name ? `Nama → *${set.name}*` : null,
+      set.deductions && row.deductions.length ? 'Rincian potongan lama dihapus karena tidak cocok lagi' : null,
+    ].filter(Boolean).join('\n   ')}`
+  }
+  if (item.kind === 'income_delete') return `🗑️ Hapus pendapatan *${item.row.name}* · *${formatMoney(item.row.amount, item.row.currency)}*\n   ${when(item.row.date, today)}`
   if (item.kind === 'edit') {
     const one = item.rows.length === 1 ? item.rows[0] : undefined
     return `✏️ ${one ? `*${one.label}* · ${when(one.date, today)}` : `*Ubah ${item.rows.length} transaksi* · total ${totalText(item.rows)}`}\n   ${changes(item.set, today, one).join('\n   ')}`
@@ -88,9 +107,13 @@ function sample(item: PlanItem, today: string) {
 }
 
 const bulk = (items: PlanItem[]) => items.some((item) => (item.kind === 'edit' || item.kind === 'delete') && item.rows.length > 3)
-const deletesOnly = (items: PlanItem[]) => items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete' || item.kind === 'bill_delete')
+const deletesOnly = (items: PlanItem[]) => items.every((item) => item.kind === 'delete' || item.kind === 'budget_delete' || item.kind === 'bill_delete' || item.kind === 'income_delete')
 
 export function formatCard(items: PlanItem[], today: string, web: boolean) {
+  const [slip] = items
+  if (items.length === 1 && slip.kind === 'income' && slip.gross) {
+    return `*${slip.slip ? 'Cocok dengan slipnya?' : 'Sudah cocok?'}* Belum disimpan.\n\n${slipText(slip)}\n\n💴 ${slip.name} · ${when(slip.date, today)}${slip.twin ? '\n⚠️ Bulan itu sudah ada yang sama persis' : ''}\n\n${web ? 'Ada yang salah? Tulis misalnya *bersih 210rb*.' : 'Balas *YA* untuk simpan atau *BATAL*.\nAda yang salah? Tulis misalnya *bersih 210rb*.'}`
+  }
   const lines = items.map((item, i) => `${items.length > 1 ? `${i + 1}. ` : ''}${describeItem(item, today)}${sample(item, today)}`)
   const records = items.filter((item) => item.kind === 'record')
   const total = records.length > 1 ? `\n\n*Total baru ${totalText(records)}*` : ''
@@ -122,6 +145,11 @@ export function formatSaved(lines: string[], records: Array<{ amount: number; cu
   const total = many ? `\n\n*Total ${totalText(records)}*` : ''
   const hint = web ? 'Salah? Tulis saja perbaikannya.' : `Salah? Tulis *${many ? 'yang pertama 20k' : 'jadi 20k'}* atau *UNDO*.`
   return `✅ *Tercatat*\n\n${body}${total}\n\n${hint}`
+}
+
+export function formatIncomeSaved(lines: string[], web: boolean, slip: boolean) {
+  const hint = web ? 'Salah? Tulis saja perbaikannya.' : `Salah? Tulis *jadi 210rb* atau *UNDO*.${slip ? '' : '\nAda potongan di slip? Balas *TAMBAH POTONGAN*.'}`
+  return `✅ *Pendapatan tercatat*\n\n${lines.join('\n\n')}\n\n${hint}`
 }
 
 /** Hanya kategorinya yang kurang, jadi hanya itu yang ditanyakan. */

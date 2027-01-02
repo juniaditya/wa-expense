@@ -1,5 +1,6 @@
 import type { AdminClient } from './supabase.ts'
-import type { ReceiptRecord } from './assistant.ts'
+import type { ReceiptRecord, SalarySlip } from './assistant.ts'
+import { MAX_AMOUNT } from './plan-types.ts'
 import type { CurrencyCode } from './types.ts'
 import { APP } from './config.ts'
 
@@ -212,6 +213,24 @@ export async function transcribeVoice(
   }
 }
 
+/** Angka di slip yang tidak saling cocok dibuang rinciannya; gaji bersihnya tetap wajib terbaca. */
+export function readSlip(extracted: Record<string, unknown>, active: CurrencyCode, today: string): SalarySlip {
+  const raw = (extracted.salary && typeof extracted.salary === 'object' ? extracted.salary : {}) as Record<string, unknown>
+  const whole = (value: unknown) => { const n = Math.round(Number(value)); return Number.isFinite(n) && n > 0 && n <= MAX_AMOUNT ? n : 0 }
+  const net = whole(raw.net)
+  if (!net) throw new Error('Gaji bersih pada slip tidak dapat dibaca.')
+  const gross = whole(raw.gross)
+  const list = (Array.isArray(raw.deductions) ? raw.deductions : []).slice(0, 15)
+    .map((item) => ({ name: String(item?.name || 'Potongan').trim().slice(0, 40) || 'Potongan', amount: whole(item?.amount) })).filter((item) => item.amount)
+  const fits = gross > net && list.reduce((sum, item) => sum + item.amount, 0) <= gross - net
+  const date = String(raw.pay_date || '')
+  const real = /^20\d{2}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(date)) && new Date(`${date}T00:00:00Z`).toISOString().startsWith(date)
+  return {
+    amount: net, gross: gross > net ? gross : null, deductions: fits ? list : [],
+    currency: extracted.currency === 'JPY' ? 'JPY' : extracted.currency === 'IDR' ? 'IDR' : active, date: real ? date : today,
+  }
+}
+
 export async function readReceiptImage(
   supabase: AdminClient,
   args: {
@@ -222,20 +241,26 @@ export async function readReceiptImage(
     today: string
     contextText?: string | null
   },
-): Promise<{ record: ReceiptRecord; extracted: Record<string, unknown> }> {
+): Promise<{ record: ReceiptRecord | null; slip: SalarySlip | null; extracted: Record<string, unknown> }> {
   const started = Date.now()
   const model = APP.visionModel()
   try {
     const context = String(args.contextText || '').trim().slice(0, 500)
     const prompt = `Baca gambar ini sebagai struk/bukti pembayaran untuk pencatatan pengeluaran pribadi.
 Balas HANYA JSON valid tanpa markdown.
-Jika bukan struk/bukti transaksi, gambar terlalu kabur, atau nominal total tidak dapat dipercaya, set is_receipt=false.
+Jika gambarnya SLIP GAJI (gaji, payslip, 給与明細, 給料明細, 賞与明細), set is_salary_slip=true dan isi "salary", bukan struk:
+- gross = total sebelum potongan (総支給額, 支給合計, total pendapatan); net = yang diterima/ditransfer (差引支給額, 銀行振込額, take home pay).
+- deductions = setiap potongan di bagian 控除/potongan, nama singkat dalam bahasa Indonesia: 健康保険=Asuransi kesehatan, 介護保険=Asuransi perawatan, 厚生年金=Pensiun, 雇用保険=Asuransi kerja, 所得税=Pajak penghasilan, 住民税=Pajak penduduk, 寮費/家賃=Asrama. Jangan masukkan jumlah totalnya (控除合計) sebagai potongan.
+- pay_date = tanggal pembayaran (支給日), null bila tidak tertulis. Salin angka persis seperti di slip, jangan menghitung sendiri.
+Jika bukan struk/bukti transaksi maupun slip gaji, gambar terlalu kabur, atau nominal total tidak dapat dipercaya, set is_receipt=false.
 Gunakan TOTAL AKHIR yang benar-benar dibayar. Jika terlihat nominal/tagihan, biaya admin, dan total akhir, pilih total akhir.
 Jangan menjumlahkan item sendiri jika bukti sudah mempunyai total akhir.
 Caption/konteks user hanya petunjuk dan tidak boleh mengalahkan bukti visual: ${context || '(tidak ada)'}
 Default currency user: ${args.activeCurrency}. Hari ini: ${args.today}.
-Format:
-{"is_receipt":true,"merchant":"Indomaret","total":85000,"currency":"IDR","payment_method":"QRIS","occurred_on":"2026-09-29","summary":"Belanja kebutuhan harian","confidence":0.95}`
+Format struk:
+{"is_receipt":true,"is_salary_slip":false,"merchant":"Indomaret","total":85000,"currency":"IDR","payment_method":"QRIS","occurred_on":"2026-09-29","summary":"Belanja kebutuhan harian","confidence":0.95}
+Format slip gaji:
+{"is_receipt":false,"is_salary_slip":true,"currency":"JPY","salary":{"gross":260000,"net":200000,"pay_date":"2026-04-25","deductions":[{"name":"Pensiun","amount":24000}]},"confidence":0.95}`
 
     const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
@@ -246,7 +271,7 @@ Format:
       body: JSON.stringify({
         model,
         temperature: 0.1,
-        max_tokens: 700,
+        max_tokens: 1200,
         response_format: { type: 'json_object' },
         messages: [
           {
@@ -267,7 +292,9 @@ Format:
     if (!content) throw new Error('Vision response kosong.')
     const extracted = JSON.parse(content)
 
-    if (!extracted?.is_receipt) {
+    const slip = extracted?.is_salary_slip ? readSlip(extracted, args.activeCurrency, args.today) : null
+
+    if (!extracted?.is_receipt && !slip) {
       throw new Error('Foto belum terbaca sebagai struk atau bukti pengeluaran.')
     }
 
@@ -277,7 +304,7 @@ Format:
     }
 
     const total = Math.round(Number(extracted?.total || 0))
-    if (total <= 0) throw new Error('Total pembayaran pada struk tidak dapat dibaca.')
+    if (!slip && total <= 0) throw new Error('Total pembayaran pada struk tidak dapat dibaca.')
 
     const currency: CurrencyCode = extracted?.currency === 'JPY'
       ? 'JPY'
@@ -304,7 +331,8 @@ Format:
     })
 
     return {
-      record: { amount: total, currency, merchant: merchant || null, item: summary || (merchant ? null : 'Belanja'), payment: payment || null, date },
+      slip,
+      record: slip ? null : { amount: total, currency, merchant: merchant || null, item: summary || (merchant ? null : 'Belanja'), payment: payment || null, date },
       extracted,
     }
   } catch (error) {

@@ -9,6 +9,7 @@ import { shiftYmd } from './date.ts'
 import { claim, mark, MAX_TRIES, type Piece, readableError } from './delivery.ts'
 import { type Device, loadDevices, type Push } from './devices.ts'
 import { NOTIFY } from './notification-config.ts'
+import { loadSalary, paydayIn, salaryRecorded } from './income.ts'
 import { dateLabel, formatMoney } from './response-formatters.ts'
 import { findTransactions, type TransactionRow } from './transactions-find.ts'
 
@@ -135,10 +136,17 @@ function dashboardLine(account: AccountContext) {
   return url && `📈 Lihat grafiknya: ${url}`
 }
 
+/** Hanya pada hari gajian, dan hanya bila gajinya belum dicatat. Tidak pernah mencatat sendiri. */
+async function salaryPiece(supabase: AdminClient, account: AccountContext, today: string): Promise<Piece | null> {
+  const salary = await loadSalary(supabase, account)
+  if (!salary || paydayIn(salary.day, today) !== today || await salaryRecorded(supabase, account, salary, today)) return null
+  return { type: 'payday', key: `payday:${today}`, payload: { local_date: today }, text: `💴 *Gaji sudah masuk?*\n\n*${formatMoney(salary.amount, salary.currency)}*` }
+}
+
 /** Yang sedang terjadi pada satu akun. Dihitung sekali, lalu dipakai WhatsApp dan aplikasi. */
 export type Events = {
   today: string; hour: number; awake: boolean; rows: TransactionRow[]; categories: CategoryRecord[]
-  bills: BillPiece[]; budgets: BudgetPiece[]; weekly: Piece | null; daily: Piece | null
+  bills: BillPiece[]; budgets: BudgetPiece[]; weekly: Piece | null; daily: Piece | null; salary: Piece | null
 }
 
 async function collect(supabase: AdminClient, account: AccountContext, prefs: Prefs, whatsapp: boolean, app: boolean): Promise<Events | null> {
@@ -150,12 +158,13 @@ async function collect(supabase: AdminClient, account: AccountContext, prefs: Pr
   const weekly = wants(prefs.weekly_summary, prefs.push_weekly) && awake && hour >= WEEKLY_HOUR && new Date(`${today}T00:00:00Z`).getUTCDay() === 0
   const bills = wants(prefs.bill_alerts, prefs.push_bills) && awake && hour >= BILL_HOUR
   const budgets = wants(prefs.budget_alerts, prefs.push_budget) && awake
-  if (!daily && !weekly && !bills && !budgets && !(app && awake)) return null
+  const salary = awake && hour >= BILL_HOUR ? await salaryPiece(supabase, account, today) : null
+  if (!daily && !weekly && !bills && !budgets && !salary && !(app && awake)) return null
 
   const categories = await loadAvailableCategories(supabase, account.account.id)
   const rows = await findTransactions(supabase, account, { from: [monthOf(today, -1).start, shiftYmd(today, -50)].sort()[0], to: shiftYmd(today, 31) }, categories)
   return {
-    today, hour, awake, rows, categories,
+    today, hour, awake, rows, categories, salary,
     bills: bills ? await billPieces(supabase, account, rows, today) : [],
     budgets: budgets ? await budgetPieces(supabase, account, rows, today, categories) : [],
     weekly: weekly ? await weeklyPiece(supabase, account, rows, today, categories) : null,
@@ -163,8 +172,10 @@ async function collect(supabase: AdminClient, account: AccountContext, prefs: Pr
   }
 }
 
-async function alertWhatsApp(supabase: AdminClient, account: AccountContext, prefs: Prefs, events: Events, phone: string, send: Send) {
+async function alertWhatsApp(supabase: AdminClient, account: AccountContext, prefs: Prefs, events: Events, phone: string, send: Send, app: boolean) {
   const candidates: Array<Piece | BillPiece | null> = [
+    // Cukup sekali: lewat aplikasi kalau ada, kalau tidak lewat WhatsApp.
+    !app && events.salary ? { ...events.salary, text: `${events.salary.text}\n\nBalas *SUDAH GAJIAN* untuk mencatat. Jumlahnya beda? Tulis misalnya *gaji 210rb yen*.` } : null,
     ...(prefs.bill_alerts ? events.bills : []),
     ...(prefs.budget_alerts ? events.budgets : []),
     prefs.weekly_summary ? events.weekly : null,
@@ -228,7 +239,7 @@ export async function runAlerts(supabase: AdminClient, send: Send, push: Push | 
       const events = await collect(supabase, account, prefs, whatsapp, devices.length > 0)
       if (!events) return 0
       if (devices.length) await attempt(() => alertApp(supabase, account, prefs, events, devices, push!))
-      return whatsapp ? alertWhatsApp(supabase, account, prefs, events, String(phone!.phone_e164), send) : 0
+      return whatsapp ? alertWhatsApp(supabase, account, prefs, events, String(phone!.phone_e164), send, devices.length > 0) : 0
     })
   }
   return { accountsChecked: (data || []).length, sent, errors }

@@ -269,7 +269,7 @@ export function ChatClient({
       setBusy(false)
       await invoke(
         { type, storagePath: path, mimeType: file.type || null },
-        localMessage(type, type === 'image' ? 'Foto struk' : 'Voice note', preview),
+        localMessage(type, type === 'image' ? 'Foto' : 'Voice note', preview),
       )
     } catch (error) {
       URL.revokeObjectURL(preview)

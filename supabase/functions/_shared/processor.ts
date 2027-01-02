@@ -2,7 +2,7 @@ import type { AdminClient } from './supabase.ts'
 import type { AccountContext, FonntePayload } from './types.ts'
 import { findAccountContextByPhone, registerAccount, UsernameTakenError, consumePhoneLinkCode } from './account.ts'
 import { attachMessageToAccount, replyAndLog, updateMessageStatus } from './messages.ts'
-import { respond, respondReceipt } from './assistant.ts'
+import { respond, respondReceipt, respondSlip } from './assistant.ts'
 import { todayYmd } from './date.ts'
 import {
   formatAccountCreated,
@@ -290,15 +290,16 @@ async function processWhatsappMedia(
       supabase,
       args.messageLogId,
       { receipt_extracted: vision.extracted },
-      args.message.trim() || String(vision.extracted?.merchant || 'Foto struk'),
+      args.message.trim() || (vision.slip ? 'Foto slip gaji' : String(vision.extracted?.merchant || 'Foto struk')),
     )
 
-    const result = await respondReceipt(supabase, {
+    const request = {
       account: args.account,
-      message: args.message.trim() || 'Foto struk',
+      message: args.message.trim() || (vision.slip ? 'Foto slip gaji' : 'Foto struk'),
       messageLogId: args.messageLogId,
       web: false,
-    }, vision.record)
+    }
+    const result = vision.slip ? await respondSlip(supabase, request, vision.slip) : await respondReceipt(supabase, request, vision.record!)
     return result.reply
   } catch (error) {
     console.error('WhatsApp media processing failed:', {

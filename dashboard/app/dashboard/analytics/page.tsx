@@ -1,7 +1,7 @@
 import { AnalyticsClient } from '@/components/analytics-client'
 import { NO_CATEGORY } from '@/components/finance/category'
 import { getCurrentAccount } from '@/lib/account'
-import { loadCurrency, loadTransactions } from '@/lib/finance-data'
+import { loadCurrency, loadIncomes, loadTransactions, incomeMissing } from '@/lib/finance-data'
 import { parsePeriod, previousPeriod, todayIn } from '@/lib/period'
 
 type Search = Record<string, string | string[] | undefined>
@@ -18,9 +18,11 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   const { currency, currencies, active } = await loadCurrency(session, one(params.currency))
   const [upFrom, upTo] = String(one(params.up) || '').split('~')
 
-  const [current, before] = await Promise.all([
+  const [current, before, incomes, invite] = await Promise.all([
     loadTransactions(session, currency, { from: period.from, to: period.to > today ? today : period.to }),
     loadTransactions(session, currency, previous),
+    period.mode === 'month' ? loadIncomes(session, currency, period) : [],
+    incomeMissing(session, today),
   ])
 
   return (
@@ -42,6 +44,8 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         category: label(row.category_name, NO_CATEGORY),
         payment: label(row.payment_method, 'Tidak diketahui'),
       }))}
+      incomes={incomes}
+      inviteIncome={invite}
       period={period}
       previous={previous}
       parent={upFrom ? parsePeriod({ from: upFrom, to: upTo }, today) : null}

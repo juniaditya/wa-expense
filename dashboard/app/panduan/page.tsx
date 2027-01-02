@@ -47,6 +47,11 @@ const TOPICS: Topic[] = [
     more: ['hapus makan kemarin', 'semua grab bulan ini jadi Transportasi'],
   },
   {
+    id: 'pendapatan', nav: 'Gaji', title: 'Catat gajimu', text: 'Tulis yang masuk rekening. Sisa uangmu muncul di Analitik.',
+    chat: [{ me: 'gaji 200rb yen' }, { bot: '✅ *Pendapatan tercatat*\n\n💴 Gaji · *¥200.000*\n   hari ini · masuk rekening' }, { me: 'sisa gaji' }, { bot: '💴 *Desember 2026*\n\n*Sisa ¥76.000*\n▓▓▓▓▓▓░░░░ 62% terpakai' }],
+    more: ['foto slip gaji', 'gaji kotor 260rb yen bersih 200rb', 'tambah potongan', 'hapus gaji november'],
+  },
+  {
     id: 'budget', nav: 'Budget', title: 'Pasang budget', text: 'Lalu tanya sebelum belanja.',
     chat: [{ me: 'budget makan 1jt tiap bulan' }, { bot: '📝 *Cek dulu, belum disimpan*\n\n🎯 Budget *Makanan & Minuman* · *Rp1.000.000*\n   Desember 2026 · 🔁 tiap bulan' }, { me: 'YA' }],
     more: ['hari ini boleh jajan berapa', 'sisa budget makan', 'kalau beli sepatu 500rb masih aman?'],
@@ -69,6 +74,7 @@ const FAQ: Array<[string, string]> = [
   ['Nama sudah dipakai saat daftar?', 'Tambah angka, misalnya *DAFTAR Rina2*. Nama ini hanya untuk akunmu.'],
   ['Punya dua nomor WhatsApp?', 'Kirim *KODE TAUTKAN* dari nomor lama. Lalu dari nomor baru, kirim *TAUTKAN* dan kodenya.'],
   ['Pakai yen?', 'Tulis *ramen 1500 yen*, atau *ganti mata uang yen* supaya jadi mata uang utama.'],
+  ['Mau diingatkan saat gajian?', 'Buka *Pengaturan*, lalu nyalakan *Gaji tetap*. Gajimu baru dicatat setelah kamu ketuk.'],
   ['Mau diingatkan lewat aplikasi?', 'Buka *Pengaturan* di aplikasi atau website, lalu nyalakan *Notifikasi di perangkat ini*. Jenisnya bisa dipilih satu per satu.'],
   ['Pesan otomatis terlalu banyak?', 'Kirim *matikan semua notifikasi*. Bisa juga diatur di halaman Pengaturan.'],
 ]

@@ -83,7 +83,7 @@ export function BudgetSheet({ target, month, currency, rows, onClose }: {
         <button type="button" className="fx-option" disabled={amount <= 0} onClick={() => setAmount(stepBudget(amount, step, -1))} aria-label={`Kurangi ${formatMoney(step, currency)}`}><Minus size={16} aria-hidden="true" /> {compactMoney(step, currency)}</button>
         <button type="button" className="fx-option" onClick={() => setAmount(stepBudget(amount, step, 1))} aria-label={`Tambah ${formatMoney(step, currency)}`}><Plus size={16} aria-hidden="true" /> {compactMoney(step, currency)}</button>
       </div>
-      <div className="fx-quick" role="group" aria-label="Pilihan nominal cepat">
+      <div className="fx-preset" role="group" aria-label="Pilihan nominal cepat">
         {[presets.filter((item) => item.label), presets.filter((item) => !item.label)].map((group, index) => group.length ? (
           <div key={index}>
             {group.map((item) => (

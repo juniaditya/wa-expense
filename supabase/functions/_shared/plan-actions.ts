@@ -1,7 +1,7 @@
 import { knownPaymentFromText } from './payment.ts'
 import type { AdminClient } from './supabase.ts'
 import type { AccountContext, CategoryRecord, Classification, CurrencyCode, ParsedDraft } from './types.ts'
-import { type Action, type Ask, type Fields, type Find, MAX_AMOUNT, type PlanItem, type PlanState, type QuickReply, type ReportMetric, type ReportQuery, type Row } from './plan-types.ts'
+import { type Action, type Ask, type Deduction, type Fields, type Income, type IncomeSet, type Find, MAX_AMOUNT, type PlanItem, type PlanState, type QuickReply, type ReportMetric, type ReportQuery, type Row } from './plan-types.ts'
 import { setActiveCurrency } from './account.ts'
 import { type BudgetMatch, budgetRowLabel, findBudget, loadBudgets, monthRange, saveMonthlyBudget, viewBudgets } from './budgets.ts'
 import { classifyDeterministically, learnKeywordRule, learnMerchantRule } from './classifier.ts'
@@ -18,6 +18,7 @@ import { advise, monthOf } from './advice.ts'
 import { billKey, billStatuses, type BillStatus, loadBills, matchBill, suggestionText, viewBills } from './bills.ts'
 import { findCategory, findTransactions, namesSub, toRow } from './transactions-find.ts'
 import { describeItem } from './plan-format.ts'
+import { resolveIncome, saveIncomes, slipProblem, updateIncome } from './income.ts'
 
 const MAX_ROWS = 500
 const CHUNK = 100
@@ -86,8 +87,17 @@ function findOf(value: unknown): Find {
 }
 
 const KINDS: Ask['kind'][] = ['category', 'expensive', 'why', 'often', 'save', 'enough', 'weekend', 'forecast', 'small', 'nospend', 'tips']
-const WHATS = ['income', 'returned', 'cash', 'saving', 'others', 'reminder', 'recurring', 'export', 'other'] as const
+const WHATS = ['refund', 'payday', 'returned', 'cash', 'saving', 'others', 'reminder', 'recurring', 'export', 'other'] as const
 const METRICS: ReportMetric[] = ['total', 'count', 'list', 'largest', 'top_categories', 'top_merchants', 'recent', 'average', 'compare']
+
+const isMonth = (value: unknown) => /^20\d{2}-(?:0[1-9]|1[0-2])$/.test(String(value || ''))
+
+function deductionsOf(value: unknown): Deduction[] {
+  return (Array.isArray(value) ? value : []).slice(0, 15).flatMap((raw) => {
+    const amount = amountOf(raw?.amount)
+    return amount ? [{ name: titleCaseSimple(text(raw?.name, 40) || 'Potongan'), amount }] : []
+  })
+}
 
 export function reportOf(raw: Raw, zone: string): ReportQuery {
   const month = dateRange('month', zone)
@@ -130,7 +140,7 @@ export function parseActions(raws: unknown[], zone: string): Action[] {
           ? [{ do: 'record', ...fields, amount: fields.amount }]
           : [{ do: 'ask', question: `Berapa nominal${name ? ` untuk ${name}` : 'nya'}?` }]
       }
-      case 'amend': return n ? [{ do: 'amend', n, ...fieldsOf(raw) }] : []
+      case 'amend': return n ? [compact({ do: 'amend' as const, n, ...fieldsOf(raw), gross: amountOf(raw.gross) })] : []
       case 'drop': return n ? [{ do: 'drop', n }] : []
       case 'edit': return [{ do: 'edit', find: findOf(raw.find), set: fieldsOf((raw.set || {}) as Raw) }]
       case 'delete': return [{ do: 'delete', find: findOf(raw.find) }]
@@ -169,6 +179,24 @@ export function parseActions(raws: unknown[], zone: string): Action[] {
         const name = text(raw.text) || text(raw.item) || text(raw.merchant)
         return name ? [compact({ do: 'usual' as const, text: name, payment: paymentOf(raw.payment), date: dateOf(raw.date) })] : []
       }
+      case 'income': {
+        const deductions = deductionsOf(raw.deductions)
+        return [compact({
+          do: 'income' as const, name: text(raw.name) && titleCaseSimple(text(raw.name)!), amount: amountOf(raw.amount), gross: amountOf(raw.gross),
+          deductions: deductions.length ? deductions : undefined, currency: currencyOf(raw.currency), date: dateOf(raw.date),
+        })]
+      }
+      case 'income_edit': {
+        const set = (raw.set || {}) as Raw
+        return [compact({
+          do: 'income_edit' as const, last: raw.last === true || undefined, month: isMonth(raw.month) ? String(raw.month) : undefined, name: text(raw.name),
+          set: compact({ amount: amountOf(set.amount), gross: amountOf(set.gross), currency: currencyOf(set.currency), date: dateOf(set.date), name: text(set.name) }) as IncomeSet,
+        })]
+      }
+      case 'income_delete': return [compact({ do: 'income_delete' as const, month: isMonth(raw.month) ? String(raw.month) : undefined, name: text(raw.name) })]
+      case 'income_cut': return [{ do: 'income_cut', deductions: deductionsOf(raw.deductions) }]
+      case 'income_view': return [{ do: 'income_view', month: scope.month }]
+      case 'payday': return [{ do: 'payday' }]
       case 'insight': return [{ do: 'insight' }]
       case 'unsupported': return [{ do: 'unsupported', what: oneOf(raw.what, WHATS) || 'other' }]
       case 'ask': return [{ do: 'ask', question: text(raw.question, 300) || 'Bisa diperjelas maksudnya?' }]
@@ -190,6 +218,7 @@ export type Resolved = {
   report?: PlanState['report']
   offer?: PlanState['offer']
   buttons?: QuickReply[]
+  salary?: PlanState['salary']
   /** Yang dibahas jawaban ini, dasar pilihan analisis berikutnya. */
   about?: About
 }
@@ -202,6 +231,8 @@ type Context = {
   recent?: Row[]
   /** Nomor awal bila sebagian isi pesan ini sudah diproses lebih dulu. */
   base?: number
+  /** Semuanya diperlihatkan dulu, misalnya dari foto atau voice note. */
+  review?: boolean
   message: string
   messageLogId: string
   source: Classification['source']
@@ -210,7 +241,8 @@ type Context = {
 }
 
 const UNSUPPORTED: Record<Extract<Action, { do: 'unsupported' }>['what'], string> = {
-  income: '💡 Ini terlihat seperti *uang masuk*. Saya baru bisa mencatat pengeluaran, jadi tidak saya catat.',
+  refund: '💡 *Uang belanja yang kembali* bukan pendapatan, jadi tidak saya catat.\n\nSupaya totalnya pas, ubah atau hapus catatan belanjanya, misalnya *hapus sepatu kemarin*.',
+  payday: '💴 Pengingat gajian ada di *Pengaturan → Gaji tetap* pada aplikasi atau website.\n\nGajinya sudah masuk? Tulis saja, misalnya *gaji 200rb yen*.',
   returned: '💡 Ini terlihat seperti *uang yang kembali* ke Anda, jadi tidak saya catat sebagai pengeluaran.\n\nPinjamannya dulu tercatat? Hapus supaya totalnya pas, misalnya *hapus pinjaman budi*.',
   cash: '💡 *Tarik tunai* bukan pengeluaran, uangnya hanya pindah ke dompet. Catat saat dibelanjakan, supaya tidak terhitung dua kali.\n\nAda biayanya? Tulis *biaya admin 7500*.',
   saving: '💡 *Target tabungan* belum tersedia, jadi belum ada yang saya simpan. Uang yang ditabung juga bukan pengeluaran.\n\nSaya bisa bantu cari yang bisa dihemat.',
@@ -223,7 +255,7 @@ const UNSUPPORTED: Record<Extract<Action, { do: 'unsupported' }>['what'], string
 const CHAT: Record<Extract<Action, { do: 'chat' }>['kind'], string> = {
   greeting: '👋 Halo! Tulis pengeluaranmu, misalnya *kopi 18k*, atau tanya *bulan ini habis berapa*.',
   thanks: '👍 Sama-sama!',
-  other: '💬 Saya bisa bantu catat, cari, ubah, dan rangkum pengeluaran. Ketik *MENU* untuk contohnya.',
+  other: '💬 Saya bisa bantu catat, cari, ubah, dan rangkum pengeluaran, juga catat gaji. Ketik *MENU* untuk contohnya.',
 }
 
 const ref = (c: CategoryRecord | null) => c ? { id: c.id, name: c.name } : null
@@ -568,6 +600,8 @@ export async function resolveActions(supabase: AdminClient, ctx: Context, action
           : action.mode === 'subtract' ? before! - action.amount : action.amount
       if (amount <= 0 || amount > MAX_AMOUNT) { out.answers.push('⚠️ Hasil budgetnya tidak masuk akal, jadi tidak saya ubah.'); continue }
       out.items.push({ key, kind: 'budget_set', category: ref(scope.category), sub: ref(scope.sub), start: range.start, currency, before, amount, repeat })
+    } else if (action.do === 'income' || action.do === 'income_edit' || action.do === 'income_delete' || action.do === 'income_cut' || action.do === 'income_view' || action.do === 'payday') {
+      await resolveIncome(supabase, ctx, action, order, out)
     } else if (action.do === 'currency') {
       if (action.currency === account.activeCurrency) out.answers.push(`💱 Mata uang aktif sudah *${action.currency}*.`)
       else out.items.push({ key, kind: 'currency', currency: action.currency })
@@ -639,7 +673,21 @@ export function readyToEdit(row: Row) {
 }
 
 /** Terapkan koreksi ke rencana yang menunggu. Mengembalikan pesan bila koreksinya tidak bisa dipakai. */
-export function amendItem(item: PlanItem, fields: Fields, categories: CategoryRecord[]): string | null {
+export function amendItem(item: PlanItem, { gross, ...fields }: Fields, categories: CategoryRecord[]): string | null {
+  if (item.kind === 'income') {
+    const name = fields.item || fields.merchant
+    const next = {
+      ...item, amount: fields.amount ?? item.amount, currency: fields.currency || item.currency, date: fields.date || item.date,
+      name: name ? titleCaseSimple(name) : item.name, gross: gross ?? item.gross,
+    }
+    if (next.gross === next.amount) next.gross = null
+    // Potongan yang tidak lagi cocok dengan angka barunya dibuang, sisanya dihitung ulang.
+    if (!next.gross || next.deductions.reduce((total, cut) => total + cut.amount, 0) > next.gross - next.amount) next.deductions = []
+    const problem = slipProblem(next)
+    if (problem) return problem
+    Object.assign(item, next, { twin: undefined })
+    return null
+  }
   const set = editSet(fields, categories)
   if (typeof set === 'string') return set
   if (!Object.keys(set).length) return '❓ Apa yang mau diubah?'
@@ -672,6 +720,7 @@ export function replaces(next: PlanItem, old: PlanItem): boolean {
   if (next.kind === 'currency') return old.kind === 'currency'
   if (next.kind === 'notify') return old.kind === 'notify' && old.what === next.what
   if (next.kind === 'bill_set' || next.kind === 'bill_delete') return (old.kind === 'bill_set' || old.kind === 'bill_delete') && billKey(old.name) === billKey(next.name)
+  if (next.kind === 'income_edit' || next.kind === 'income_delete') return (old.kind === 'income_edit' || old.kind === 'income_delete') && old.row.id === next.row.id
   if (next.kind === 'budget_set' && old.kind === 'budget_set') {
     return next.start === old.start && next.currency === old.currency && next.category?.id === old.category?.id && next.sub?.id === old.sub?.id
   }
@@ -712,7 +761,7 @@ export async function executePlan(
   supabase: AdminClient,
   account: AccountContext,
   items: PlanItem[],
-  done: { keys: Set<string>; lines: string[]; batch: string[] },
+  done: { keys: Set<string>; lines: string[]; batch: string[]; incomes: Income[] },
 ) {
   const today = todayYmd(account.account.timezone)
   const finish = (item: PlanItem, note = '') => {
@@ -759,8 +808,14 @@ export async function executePlan(
     }
   }
 
+  const incomes = items.filter((item) => item.kind === 'income')
+  if (incomes.length) {
+    done.incomes = await saveIncomes(supabase, account, incomes)
+    incomes.forEach((item) => finish(item))
+  }
+
   for (const item of items) {
-    if (item.kind === 'record') continue
+    if (item.kind === 'record' || item.kind === 'income') continue
     if (item.kind === 'edit') {
       const { set } = item
       const values = compact({
@@ -780,6 +835,15 @@ export async function executePlan(
         deleted_at: new Date().toISOString(), deletion_reason: 'confirmed via chat',
       })
       finish(item, count < item.rows.length ? `\n   ⚠️ ${item.rows.length - count} sudah tidak ada` : '')
+    } else if (item.kind === 'income_edit') {
+      const { set } = item
+      const ok = await updateIncome(supabase, account, item.row.id, compact({
+        name: set.name, amount: set.amount, currency_code: set.currency, received_on: set.date, gross: set.gross, deductions: set.deductions,
+      }))
+      finish(item, ok ? '' : '\n   ⚠️ Catatannya sudah tidak ada')
+    } else if (item.kind === 'income_delete') {
+      const ok = await updateIncome(supabase, account, item.row.id, { deleted_at: new Date().toISOString() })
+      finish(item, ok ? '' : '\n   ⚠️ Catatannya sudah tidak ada')
     } else if (item.kind === 'budget_set') {
       const [year, month] = item.start.split('-').map(Number)
       await saveMonthlyBudget(supabase, account, {

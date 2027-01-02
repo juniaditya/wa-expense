@@ -2,16 +2,18 @@
 import { useMemo, useState } from 'react'
 import { AppCard } from '@/components/app-card'
 import { NotificationSettings } from '@/components/notification-settings'
+import { SalarySettings } from '@/components/salary-settings'
 import { Ring } from '@/components/loading'
 import { SignOutForm } from '@/components/sign-out-form'
 import { createClient } from '@/lib/supabase/client'
 import { maskPhone } from '@/lib/format'
+import type { Salary } from '@/lib/income'
 import type { NotificationPrefs } from '@/lib/notification-prefs'
 
 type Phone={id:string;phone_e164:string;label:string|null;is_primary:boolean;is_verified:boolean}
 type Currency={currency_code:string;is_active:boolean}
 
-export function SettingsClient({accountId,initialUsername,initialTimezone,phones,currencies,initialNotifications}:{accountId:string;initialUsername:string;initialTimezone:string;phones:Phone[];currencies:Currency[];initialNotifications:NotificationPrefs}){
+export function SettingsClient({accountId,initialUsername,initialTimezone,phones,currencies,initialSalary,initialNotifications}:{accountId:string;initialUsername:string;initialTimezone:string;phones:Phone[];currencies:Currency[];initialSalary:Salary;initialNotifications:NotificationPrefs}){
   const supabase=useMemo(()=>createClient(),[])
   const [username,setUsername]=useState(initialUsername)
   const [timezone,setTimezone]=useState(initialTimezone)
@@ -31,6 +33,8 @@ export function SettingsClient({accountId,initialUsername,initialTimezone,phones
     <section className="card panel"><h2 className="section-title">Password</h2><p className="muted">Ganti password login dashboard.</p><form onSubmit={e=>{e.preventDefault();void run('password',changePassword)}}><div className="field"><label>Password baru</label><input className="input" type="password" autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Minimal 8 karakter"/></div><button className="btn btn-primary" disabled={Boolean(busy)}>{busy==='password'&&<Ring/>}Ubah password</button></form></section>
     <section className="card panel"><h2 className="section-title">Nomor WhatsApp</h2><p className="muted">Penambahan nomor tetap dilakukan lewat perintah KODE TAUTKAN di WhatsApp.</p>{phones.map(p=><div className="phone-row" key={p.id}><div><strong>{maskPhone(p.phone_e164)}</strong><div className="muted" style={{fontSize:12}}>{p.label||'Nomor'} · {p.is_verified?'Terverifikasi':'Belum terverifikasi'}</div></div>{p.is_primary&&<span className="badge">Utama</span>}</div>)}</section>
     <section className="card panel"><h2 className="section-title">Mata uang aktif</h2><p className="muted">Transaksi tanpa simbol/suffix memakai currency aktif.</p>{currencyState.map(c=><div className="currency-row" key={c.currency_code}><strong>{c.currency_code}</strong>{c.is_active?<span className="badge">Aktif</span>:<button className="btn btn-secondary" disabled={Boolean(busy)} onClick={()=>void run(c.currency_code,()=>setCurrency(c.currency_code))}>{busy===c.currency_code&&<Ring/>}Jadikan aktif</button>}</div>)}</section>
+
+    <SalarySettings accountId={accountId} initial={initialSalary}/>
 
     <NotificationSettings accountId={accountId} initial={initialNotifications}/>
 

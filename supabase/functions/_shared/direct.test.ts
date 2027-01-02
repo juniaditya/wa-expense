@@ -171,9 +171,9 @@ test('transaksi yang dipilih dari Analitik tidak tertukar dengan yang baru dicat
   assert.deepEqual(added(), [['Kopi', 18000]])
 })
 
-test('pertanyaan, gaji, dan rencana tidak pernah tercatat', async () => {
+test('pertanyaan, gaji orang lain, dan rencana tidak pernah tercatat', async () => {
   ai(null)
-  for (const message of ['kalau beli sepatu 500rb masih aman?', 'gajian 5 juta', 'mau beli kopi 18k', 'patungan makan 150rb']) {
+  for (const message of ['kalau beli sepatu 500rb masih aman?', 'gaji pembantu 500rb', 'mau beli kopi 18k', 'patungan makan 150rb']) {
     assert.doesNotMatch((await say(message)).reply, /Tercatat/, message)
   }
   assert.deepEqual(db.money(), [])

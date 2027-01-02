@@ -20,7 +20,7 @@ Aturan untuk semuanya: kode yang menghitung, AI hanya memahami pertanyaan. Kalau
 
 ## Uang masuk dan tujuan
 
-- Catat pemasukan, supaya "uangku tinggal berapa" bisa dijawab.
+- **Pendapatan** (dibuat): gaji bersih, rincian potongan, foto slip, sisa bulan ini, dan pengingat gajian.
 - Utang-piutang: siapa yang belum membayar. Sekarang uang yang kembali hanya ditolak dengan penjelasan.
 - Target tabungan dengan progresnya.
 
@@ -36,4 +36,4 @@ Satu foto nota masih disimpan sebagai satu total. Dipecah per barang, "makanan t
 ## Batasan data
 
 - Nama toko jarang terisi. Kelompokkan berdasarkan nama barang dan subkategori.
-- Hanya pengeluaran yang dicatat, jadi analisis gaji dan tabungan belum bisa.
+- Yang dihitung gaji bersih, pada bulan uangnya masuk. Yen dan rupiah tidak dijumlahkan.

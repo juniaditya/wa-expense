@@ -61,11 +61,13 @@ export function parseAmount(
 ): AmountMatch | null {
   const text = String(input || '').normalize('NFKC')
 
-  // Explicit JPY with k, e.g. 1.5k yen
-  let re = /([0-9][0-9.,]*)\s*k\s*(?:yen|円)/i
+  // Yen dengan satuan: 1.5k yen, 200rb yen, ¥200rb, 20万円
+  let re = /(?:¥\s*([0-9][0-9.,]*)\s*(rb|ribu|k|jt|juta)\b|([0-9][0-9.,]*)\s*(rb|ribu|k|jt|juta|man|万)\s*(?:yen|jpy|円)|([0-9][0-9.,]*)\s*(万))/i
   let m = re.exec(text)
   if (m) {
-    return makeMatch(text, m, parseMultiplierNumber(m[1]) * 1000, 'JPY', true)
+    const unit = String(m[2] || m[4] || m[6]).toLowerCase()
+    const times = unit === 'jt' || unit === 'juta' ? 1_000_000 : unit === 'man' || unit === '万' ? 10_000 : 1000
+    return makeMatch(text, m, parseMultiplierNumber(m[1] || m[3] || m[5]) * times, 'JPY', true)
   }
 
   // ¥1500
@@ -76,7 +78,7 @@ export function parseAmount(
   }
 
   // 1500 yen / 1500円
-  re = /([0-9][0-9.,]*)\s*(?:yen|円)/i
+  re = /([0-9][0-9.,]*)\s*(?:yen|jpy|円)/i
   m = re.exec(text)
   if (m) {
     return makeMatch(text, m, parsePlainNumber(m[1]), 'JPY', true)
@@ -128,7 +130,7 @@ export function parseAmount(
 }
 
 export function hasAmountLikeToken(input: string): boolean {
-  return /(?:rp\.?\s*\d|¥\s*\d|\d\s*(?:rb|ribu|k|jt|juta|yen|円)\b|\b\d{2,}\b)/i.test(
+  return /(?:rp\.?\s*\d|¥\s*\d|\d\s*(?:rb|ribu|k|jt|juta|yen|jpy|円|万)(?![a-z])|\b\d{2,}\b)/i.test(
     String(input || '').normalize('NFKC'),
   )
 }

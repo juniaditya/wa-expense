@@ -1,6 +1,6 @@
 import { createAdminClient } from '../_shared/supabase.ts'
 import { findAccountContextByAuthUserId } from '../_shared/account.ts'
-import { openNotification, type ReceiptRecord, respond, respondReceipt, selectTransaction } from '../_shared/assistant.ts'
+import { openNotification, type ReceiptRecord, respond, respondReceipt, respondSlip, type SalarySlip, selectTransaction } from '../_shared/assistant.ts'
 import type { QuickReply } from '../_shared/plan-types.ts'
 import { todayYmd } from '../_shared/date.ts'
 import { readReceiptImage, transcribeVoice } from '../_shared/media.ts'
@@ -186,6 +186,7 @@ Deno.serve(async (req) => {
     let engineText = text
     let extracted: Record<string, unknown> | null = null
     let receipt: ReceiptRecord | null = null
+    let slip: SalarySlip | null = null
 
     if (type === 'audio') {
       const { data: media, error: mediaError } = await supabase.storage.from('chat-media').download(storagePath)
@@ -213,9 +214,10 @@ Deno.serve(async (req) => {
         today: todayYmd(account.account.timezone),
       })
       receipt = vision.record
+      slip = vision.slip
       extracted = vision.extracted
       await supabase.from('message_logs').update({
-        body: text || String((extracted as any)?.merchant || 'Foto struk'),
+        body: text || (slip ? 'Foto slip gaji' : String((extracted as any)?.merchant || 'Foto struk')),
         payload: { channel: 'web', storage_path: storagePath, mime_type: mimeType, extracted },
       }).eq('id', inboundId)
     }
@@ -229,6 +231,8 @@ Deno.serve(async (req) => {
           ? { reply: await deleteBudgetFromDashboard(supabase, account, body), quickReplies: [] as QuickReply[] }
           : type === 'open_notification'
             ? await openNotification(supabase, request, notificationId)
+            : slip
+            ? await respondSlip(supabase, request, slip)
             : receipt
             ? await respondReceipt(supabase, request, receipt)
             : await respond(supabase, request)

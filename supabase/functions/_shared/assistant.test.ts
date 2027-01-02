@@ -194,15 +194,15 @@ test('undo menargetkan seluruh penyimpanan terakhir', async () => {
   assert.equal(active().length, 5)
 })
 
-test('gaji, pengingat, dan patungan tidak lagi salah catat, termasuk saat AI mati', async () => {
-  for (const message of ['gajian 5 juta', 'ingetin bayar listrik tiap tanggal 20', 'makan bertiga 150rb patungan, bagianku 50rb', 'kalau beli sepatu 500rb masih aman?']) {
+test('pengingat, refund, dan patungan tidak lagi salah catat, termasuk saat AI mati', async () => {
+  for (const message of ['ingetin bayar listrik tiap tanggal 20', 'makan bertiga 150rb patungan, bagianku 50rb', 'kalau beli sepatu 500rb masih aman?']) {
     ai(null)
     const { reply } = await say(message)
     assert.doesNotMatch(reply, /Cek dulu/, message)
     assert.deepEqual(db.tables.conversation_state?.[0]?.pending_data?.plan, undefined, message)
   }
-  ai([{ do: 'unsupported', what: 'income' }])
-  assert.match((await say('gajian 5 juta')).reply, /uang masuk.*tidak saya catat/s)
+  ai([{ do: 'unsupported', what: 'refund' }])
+  assert.match((await say('refund sepatu 300rb')).reply, /bukan pendapatan.*tidak saya catat/s)
 })
 
 test('AI mati: catat, tanya, ubah, hapus, dan budget tetap jalan dan tetap dikonfirmasi', async () => {
