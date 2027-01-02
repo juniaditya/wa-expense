@@ -1,9 +1,10 @@
 'use client'
 
-import Link from 'next/link'
+import Link, { useLinkStatus } from 'next/link'
 import { usePathname } from 'next/navigation'
 import { SignOutForm } from '@/components/sign-out-form'
-import { BarChart3, MessageCircleMore, Settings, WalletCards } from 'lucide-react'
+import { Ring } from '@/components/loading'
+import { BarChart3, MessageCircleMore, Settings, WalletCards, type LucideIcon } from 'lucide-react'
 
 const items = [
   { href: '/dashboard/chat', label: 'Chat', icon: MessageCircleMore },
@@ -19,6 +20,12 @@ function routeTitle(pathname: string) {
   return 'Expense Chat'
 }
 
+/** Ikon menu berubah jadi lingkaran selama halamannya belum bisa dibuka. */
+function NavIcon({ icon: Icon, size }: { icon: LucideIcon; size: number }) {
+  const { pending } = useLinkStatus()
+  return <span className={`nav-icon${pending ? ' pending' : ''}`}><Icon size={size}/>{pending ? <Ring/> : null}</span>
+}
+
 export function Sidebar({ username }: { username: string }) {
   const pathname = usePathname()
 
@@ -30,11 +37,11 @@ export function Sidebar({ username }: { username: string }) {
           <div><strong>Expense Chat</strong><span>Catat seperti WhatsApp</span></div>
         </div>
         <nav className="nav" aria-label="Navigasi utama">
-          {items.map(({ href, label, icon: Icon }) => {
+          {items.map(({ href, label, icon }) => {
             const active = pathname.startsWith(href)
             return (
               <Link className={`nav-link ${active ? 'active' : ''}`} href={href} key={href} aria-current={active ? 'page' : undefined}>
-                <Icon size={17}/>{label}
+                <NavIcon icon={icon} size={17}/>{label}
               </Link>
             )
           })}
@@ -56,16 +63,16 @@ export function Sidebar({ username }: { username: string }) {
           </span>
         </Link>
         <Link className="mobile-settings-button" href="/dashboard/settings" aria-label="Buka pengaturan">
-          <Settings size={19}/>
+          <NavIcon icon={Settings} size={19}/>
         </Link>
       </header>
 
       <nav className="mobile-bottom-nav" aria-label="Navigasi utama mobile">
-        {items.map(({ href, label, icon: Icon }) => {
+        {items.map(({ href, label, icon }) => {
           const active = pathname.startsWith(href)
           return (
             <Link className={`mobile-tab ${active ? 'active' : ''}`} href={href} key={href} aria-current={active ? 'page' : undefined}>
-              <Icon size={19}/>
+              <NavIcon icon={icon} size={19}/>
               <span>{label}</span>
             </Link>
           )

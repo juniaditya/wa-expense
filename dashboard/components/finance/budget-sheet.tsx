@@ -1,5 +1,6 @@
 'use client'
 
+import { Ring } from '@/components/loading'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Minus, Plus, RefreshCw } from 'lucide-react'
@@ -66,7 +67,7 @@ export function BudgetSheet({ target, month, currency, rows, onClose }: {
       footer={(
         <>
           {error ? <p className="error-box" role="alert">{error}</p> : null}
-          <button type="button" className="fx-primary" disabled={busy || amount <= 0} onClick={() => void send('set_budget')}>{busy ? 'Menyimpan…' : `Simpan untuk ${monthLabel(month)}`}</button>
+          <button type="button" className="fx-primary" disabled={busy || amount <= 0} onClick={() => void send('set_budget')}>{busy ? <><Ring />Menyimpan…</> : `Simpan untuk ${monthLabel(month)}`}</button>
           {target.amount !== null && !target.planned ? (
             <button type="button" className="fx-text-button danger" disabled={busy} onClick={() => confirming ? void send('delete_budget') : setConfirming(true)}>{confirming ? `Ya, hapus budget ${name}` : 'Hapus budget'}</button>
           ) : null}

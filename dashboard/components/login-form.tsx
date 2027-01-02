@@ -1,7 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useTransition } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { Ring } from '@/components/loading'
 import { normalizeLoginPhone } from '@/lib/phone'
 
 export function LoginForm() {
@@ -9,6 +10,7 @@ export function LoginForm() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [opening, startOpening] = useTransition()
   const router = useRouter()
   const searchParams = useSearchParams()
 
@@ -35,8 +37,11 @@ export function LoginForm() {
       }
 
       const next = searchParams.get('next') || '/dashboard'
-      router.replace(next)
-      router.refresh()
+      // Tombol tetap berputar sampai halaman berikutnya tampil.
+      startOpening(() => {
+        router.replace(next)
+        router.refresh()
+      })
     } catch {
       setError('Tidak dapat menghubungi server dashboard.')
     } finally {
@@ -69,8 +74,8 @@ export function LoginForm() {
         />
       </div>
       {error && <div className="error-box">{error}</div>}
-      <button className="btn btn-primary btn-block" disabled={loading}>
-        {loading ? 'Memproses…' : 'Masuk'}
+      <button className="btn btn-primary btn-block" disabled={loading || opening}>
+        {loading || opening ? <><Ring/>Masuk…</> : 'Masuk'}
       </button>
     </form>
   )
